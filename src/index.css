@@ -1,0 +1,88 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-serif: "Cormorant Garamond", Georgia, serif;
+    --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    overscroll-behavior-y: contain;
+  }
+}
+
+.font-serif-editorial {
+  font-family: var(--font-serif);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Transparent PNG alpha checkerboard for 65%-hardness feathered face cutouts */
+.alpha-checkerboard {
+  background-color: #181a20;
+  background-image:
+    linear-gradient(45deg, #23262e 25%, transparent 25%),
+    linear-gradient(-45deg, #23262e 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #23262e 75%),
+    linear-gradient(-45deg, transparent 75%, #23262e 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+html:not(.dark) .alpha-checkerboard {
+  background-color: #e9eaee;
+  background-image:
+    linear-gradient(45deg, #dcdde3 25%, transparent 25%),
+    linear-gradient(-45deg, #dcdde3 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #dcdde3 75%),
+    linear-gradient(-45deg, transparent 75%, #dcdde3 75%);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(120, 125, 138, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(120, 125, 138, 0.45);
+}
+
+/* Slideshow transition keyframes */
+@keyframes kenBurnsSlow {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.1) translate3d(-1.5%, -1%, 0);
+  }
+}
+
+.animate-ken-burns {
+  animation: kenBurnsSlow 8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-ken-burns {
+    animation: none;
+  }
+}

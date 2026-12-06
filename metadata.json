@@ -1,0 +1,6 @@
+{
+  "name": "Kroma Vault — Gallery & Face Studio",
+  "description": "Offline-capable photo & video gallery with gesture zoom, AI face angle profiles, 65% hardness feathered cutouts, ZIP archive export, photo editor, slideshow, and PIN-locked private vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
