@@ -84,6 +84,26 @@ interface RunArtifactItem {
   createdAt: string;
 }
 
+interface RunJobStep {
+  number: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+}
+
+interface RunJobItem {
+  id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  steps: RunJobStep[];
+}
+
+interface RunJobsData {
+  jobs: RunJobItem[];
+  errorLogTail: string | null;
+}
+
 interface GitHubSyncViewProps {
   auth: GitHubAuthState | null;
   onChangeAuth: (next: GitHubAuthState | null) => void;
@@ -132,7 +152,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
     "Sync Kroma Vault files from AI Studio"
   );
   const [preserveWorkflows, setPreserveWorkflows] = useState(true);
-  const [deleteOldOnPush, setDeleteOldOnPush] = useState(false);
+  const [deleteOldOnPush, setDeleteOldOnPush] = useState(true);
   const activeAbortRef = useRef<AbortController | null>(null);
 
   const [showNewRepoForm, setShowNewRepoForm] = useState(false);
@@ -159,6 +179,8 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
   >([]);
   const [runArtifacts, setRunArtifacts] = useState<Record<number, RunArtifactItem[]>>({});
   const [expandedArtifactsRunId, setExpandedArtifactsRunId] = useState<number | null>(null);
+  const [runJobs, setRunJobs] = useState<Record<number, RunJobsData>>({});
+  const [expandedJobsRunId, setExpandedJobsRunId] = useState<number | null>(null);
 
   const selectedRepo =
     repos.find((r) => r.fullName === selectedRepoFullName) ?? null;
@@ -348,6 +370,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
       setActionsWorkflows(data.actionsWorkflows || []);
       setRuns(data.runs || []);
       setRunArtifacts({});
+      setRunJobs({});
     } catch (err) {
       onNotify("error", err instanceof Error ? err.message : "Could not load workflows.");
     } finally {
@@ -372,6 +395,17 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
       loadWorkflows();
     }
   }, [auth, selectedRepo, branch, loadWorkflows]);
+
+  // Keep polling live while any workflow run is queued or in_progress
+  useEffect(() => {
+    if (!auth || !selectedRepo) return;
+    const hasActiveRun = runs.some((r) => r.status !== "completed");
+    if (!hasActiveRun) return;
+    const id = window.setInterval(() => {
+      loadWorkflows();
+    }, 5000);
+    return () => window.clearInterval(id);
+  }, [auth, selectedRepo, runs, loadWorkflows]);
 
   const handleStartOAuth = async () => {
     setConnecting(true);
@@ -484,6 +518,34 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
     activeAbortRef.current = controller;
     setBusyAction(runAfterPush ? "all-in-one" : "push");
     try {
+      const shouldCleanOld = runAfterPush || deleteOldOnPush;
+      let preDeleted: string[] = [];
+
+      // Step 1: First delete old remote workflows while keeping android-debug.yml (and ci.yml if opted)
+      if (shouldCleanOld) {
+        const keepPaths = preserveWorkflows
+          ? [".github/workflows/ci.yml", ".github/workflows/android-debug.yml"]
+          : [".github/workflows/android-debug.yml"];
+        const cleanResp = await authedFetch(
+          `/api/github/repos/${encodeURIComponent(
+            selectedRepo.owner
+          )}/${encodeURIComponent(selectedRepo.name)}/delete-old-workflows`,
+          {
+            method: "POST",
+            signal: controller.signal,
+            body: JSON.stringify({ branch, keepPaths }),
+          }
+        );
+        const cleanData = await cleanResp.json();
+        if (!cleanResp.ok) {
+          throw new Error(
+            cleanData.error || "Failed deleting old workflows before push."
+          );
+        }
+        preDeleted = cleanData.deletedPaths || [];
+      }
+
+      // Step 2: Push all workspace files & updated android-debug.yml
       const pushResp = await authedFetch("/api/github/push", {
         method: "POST",
         signal: controller.signal,
@@ -493,7 +555,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
           branch,
           commitMessage,
           preserveWorkflows,
-          deleteOldWorkflows: !preserveWorkflows && (runAfterPush ? true : deleteOldOnPush),
+          deleteOldWorkflows: shouldCleanOld,
         }),
       });
       const pushData = await pushResp.json();
@@ -501,13 +563,18 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         throw new Error(pushData.error || "Failed pushing files to GitHub.");
       }
 
+      const allDeleted = Array.from(
+        new Set([...preDeleted, ...(pushData.deletedWorkflows || [])])
+      );
+
       setLastPushSummary({
         commitSha: pushData.commitSha,
         commitUrl: pushData.commitUrl,
         filesPushed: pushData.filesPushed,
-        deletedWorkflows: pushData.deletedWorkflows || [],
+        deletedWorkflows: allDeleted,
       });
 
+      // Step 3: Trigger Android Debug APK & Bundle workflow and keep it running live
       if (runAfterPush) {
         const androidWorkflow =
           actionsWorkflows.find((w) => w.path.endsWith("android-debug.yml")) ??
@@ -536,25 +603,26 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
             `Pushed ${pushData.filesPushed} files, but workflow dispatch returned: ${dispatchData.error}`
           );
         } else {
-          const delCount = (pushData.deletedWorkflows || []).length;
           onNotify(
             "info",
-            `Pushed ${pushData.filesPushed} files${
-              delCount ? `, deleted ${delCount} old workflow(s)` : ""
-            }, and triggered workflow on ${branch}!`
+            `Deleted ${allDeleted.length} old workflow(s), pushed ${pushData.filesPushed} files, and started Android Debug build on ${branch}!`
           );
         }
       } else {
-        const delCount = (pushData.deletedWorkflows || []).length;
         onNotify(
           "info",
           `Pushed ${pushData.filesPushed} files to ${selectedRepo.fullName} (${branch})${
-            delCount ? ` · Removed ${delCount} old workflow(s)` : ""
+            allDeleted.length ? ` · Removed ${allDeleted.length} old workflow(s)` : ""
           }.`
         );
       }
 
       await loadWorkflows();
+      if (runAfterPush) {
+        setTimeout(() => {
+          loadWorkflows();
+        }, 2500);
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         return;
@@ -790,6 +858,37 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
       onNotify("info", `Downloaded ${artifact.name}.zip`);
     } catch (err) {
       onNotify("error", err instanceof Error ? err.message : "Download failed.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleJobs = async (runId: number) => {
+    if (!selectedRepo) return;
+    if (expandedJobsRunId === runId) {
+      setExpandedJobsRunId(null);
+      return;
+    }
+    setExpandedJobsRunId(runId);
+
+    setBusyAction(`jobs:${runId}`);
+    try {
+      const resp = await authedFetch(
+        `/api/github/repos/${encodeURIComponent(
+          selectedRepo.owner
+        )}/${encodeURIComponent(selectedRepo.name)}/runs/${runId}/jobs`
+      );
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Could not load step details.");
+      setRunJobs((prev) => ({
+        ...prev,
+        [runId]: {
+          jobs: data.jobs || [],
+          errorLogTail: data.errorLogTail || null,
+        },
+      }));
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Failed loading run steps.");
     } finally {
       setBusyAction(null);
     }
@@ -1038,7 +1137,9 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                     const next = e.target.value;
                     setSelectedRepoFullName(next);
                     setExpandedArtifactsRunId(null);
+                    setExpandedJobsRunId(null);
                     setRunArtifacts({});
+                    setRunJobs({});
                     const found = repos.find((r) => r.fullName === next);
                     if (found) setBranch(found.defaultBranch || "main");
                   }}
@@ -1144,8 +1245,8 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
               )}
               <span>
                 {preserveWorkflows
-                  ? "One-Click: Push Files & Build Debug APK/Bundle"
-                  : "One-Click: Push All + Clean Workflows & Build Debug"}
+                  ? "One-Click: Delete Old Workflows, Push All & Run"
+                  : "One-Click: Clean All Workflows, Push All & Run"}
               </span>
             </button>
 
@@ -1201,17 +1302,15 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                 <span>Keep repo&apos;s ci.yml untouched (still pushes android-debug.yml)</span>
               </label>
 
-              {!preserveWorkflows && (
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={deleteOldOnPush}
-                    onChange={(e) => setDeleteOldOnPush(e.target.checked)}
-                    className="h-4 w-4 rounded accent-[#2563EB]"
-                  />
-                  <span>Also delete old remote workflows when pushing</span>
-                </label>
-              )}
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={deleteOldOnPush}
+                  onChange={(e) => setDeleteOldOnPush(e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#2563EB]"
+                />
+                <span>Delete old remote workflows first when pushing</span>
+              </label>
             </div>
 
             <div className="flex items-center gap-3">
@@ -1410,6 +1509,8 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                     run.conclusion === "failure" || run.conclusion === "cancelled";
                   const artifactsOpen = expandedArtifactsRunId === run.id;
                   const artifactsList = runArtifacts[run.id];
+                  const jobsOpen = expandedJobsRunId === run.id;
+                  const jobsData = runJobs[run.id];
                   return (
                     <div
                       key={run.id}
@@ -1454,6 +1555,24 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                               <span>Bundles</span>
                             </button>
                           )}
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleToggleJobs(run.id)}
+                            className={`flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium disabled:opacity-50 ${
+                              isFail
+                                ? "border-rose-500/40 bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 dark:text-rose-400"
+                                : "border-black/10 text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
+                            }`}
+                            title="Inspect workflow steps and error logs"
+                          >
+                            {busyAction === `jobs:${run.id}` ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <FileCode2 className="h-3 w-3" />
+                            )}
+                            <span>{isFail ? "Error" : "Steps"}</span>
+                          </button>
                           {run.status !== "completed" ? (
                             <button
                               type="button"
@@ -1508,6 +1627,56 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                           </button>
                         </div>
                       </div>
+
+                      {jobsOpen && (
+                        <div className="mt-2.5 space-y-2 border-t border-black/10 pt-2.5 dark:border-white/10">
+                          {!jobsData ? (
+                            <div className="text-[11px] text-zinc-500">Loading step details…</div>
+                          ) : (
+                            <>
+                              {jobsData.jobs.map((job) => (
+                                <div key={job.id} className="space-y-1">
+                                  <div className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                                    Job: {job.name} ({job.conclusion || job.status})
+                                  </div>
+                                  <div className="space-y-0.5 pl-2">
+                                    {job.steps.map((st) => (
+                                      <div
+                                        key={st.number}
+                                        className={`flex items-center gap-1.5 font-mono-tabular text-[11px] ${
+                                          st.conclusion === "failure"
+                                            ? "font-semibold text-rose-500"
+                                            : st.conclusion === "success"
+                                              ? "text-emerald-600 dark:text-emerald-400"
+                                              : st.status === "in_progress"
+                                                ? "text-[#2563EB]"
+                                                : "text-zinc-500"
+                                        }`}
+                                      >
+                                        <span>
+                                          {st.conclusion === "success"
+                                            ? "✓"
+                                            : st.conclusion === "failure"
+                                              ? "✕"
+                                              : st.status === "in_progress"
+                                                ? "●"
+                                                : "○"}
+                                        </span>
+                                        <span className="truncate">{st.name}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                              {jobsData.errorLogTail && (
+                                <pre className="max-h-56 overflow-auto rounded-lg border border-rose-500/30 bg-[#08090C] p-2.5 font-mono-tabular text-[10px] leading-relaxed text-rose-200">
+                                  {jobsData.errorLogTail}
+                                </pre>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      )}
 
                       {artifactsOpen && (
                         <div className="mt-2.5 space-y-1.5 border-t border-black/10 pt-2.5 dark:border-white/10">

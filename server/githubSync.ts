@@ -842,9 +842,9 @@ export function mountGitHubRoutes(app: express.Application): void {
       const commitData = (await commitResp.json()) as { tree: { sha: string } };
       baseTreeSha = commitData.tree.sha;
 
-      // 2. Identify old remote workflow files to delete if requested (skipped when preserving workflows)
+      // 2. Identify old remote workflow files to delete if requested (keeps ci.yml when preserveWorkflows is true)
       const deletedWorkflows: string[] = [];
-      if (deleteOldWorkflows && !preserveWorkflows && baseTreeSha) {
+      if (deleteOldWorkflows && baseTreeSha) {
         const treeResp = await ghFetch(
           accessToken,
           `/repos/${safeOwner}/${safeRepo}/git/trees/${baseTreeSha}?recursive=1`
@@ -857,7 +857,8 @@ export function mountGitHubRoutes(app: express.Application): void {
             if (
               item.type === "blob" &&
               /^\.github\/workflows\/.+\.(ya?ml)$/i.test(item.path) &&
-              !localPathSet.has(item.path)
+              !localPathSet.has(item.path) &&
+              !(preserveWorkflows && item.path === ".github/workflows/ci.yml")
             ) {
               deletedWorkflows.push(item.path);
             }
@@ -1467,6 +1468,91 @@ export function mountGitHubRoutes(app: express.Application): void {
       } catch (err: unknown) {
         res.status(400).json({
           error: err instanceof Error ? err.message : "Artifact download failed",
+        });
+      }
+    }
+  );
+
+  // Inspect jobs, step statuses, and failure log tail for a workflow run
+  app.get(
+    "/api/github/repos/:owner/:repo/runs/:runId/jobs",
+    requireGitHubAuth,
+    async (req: AuthedRequest, res) => {
+      try {
+        const safeOwner = validateSlug(req.params.owner, "owner");
+        const safeRepo = validateSlug(req.params.repo, "repo");
+        const runId = req.params.runId;
+        if (!/^\d+$/.test(runId)) {
+          res.status(400).json({ error: "Invalid run ID." });
+          return;
+        }
+        const accessToken = req.ghSession!.accessToken;
+        const resp = await ghFetch(
+          accessToken,
+          `/repos/${safeOwner}/${safeRepo}/actions/runs/${runId}/jobs`
+        );
+        if (!resp.ok) {
+          res.status(resp.status).json({ error: await readGitHubError(resp) });
+          return;
+        }
+        const data = (await resp.json()) as {
+          jobs?: Array<{
+            id: number;
+            name: string;
+            status: string;
+            conclusion: string | null;
+            steps?: Array<{
+              name: string;
+              status: string;
+              conclusion: string | null;
+              number: number;
+            }>;
+          }>;
+        };
+
+        const jobs = (data.jobs || []).map((j) => ({
+          id: j.id,
+          name: j.name,
+          status: j.status,
+          conclusion: j.conclusion,
+          steps: (j.steps || []).map((s) => ({
+            number: s.number,
+            name: s.name,
+            status: s.status,
+            conclusion: s.conclusion,
+          })),
+        }));
+
+        let errorLogTail: string | null = null;
+        const failedJob = jobs.find((j) => j.conclusion === "failure");
+        if (failedJob) {
+          try {
+            const logMetaResp = await ghFetch(
+              accessToken,
+              `/repos/${safeOwner}/${safeRepo}/actions/jobs/${failedJob.id}/logs`,
+              { redirect: "manual" }
+            );
+            let logTextResp = logMetaResp;
+            if (logMetaResp.status >= 300 && logMetaResp.status < 400) {
+              const location = logMetaResp.headers.get("location");
+              if (location && location.startsWith("https://")) {
+                logTextResp = await fetch(location);
+              }
+            }
+            if (logTextResp.ok) {
+              const fullText = await logTextResp.text();
+              const lines = fullText.split(/\r?\n/);
+              errorLogTail = lines.slice(-60).join("\n");
+            }
+          } catch {
+            // Optional log snippet; ignore log fetch failures
+          }
+        }
+
+        res.json({ jobs, errorLogTail });
+      } catch (err: unknown) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Failed loading run jobs",
         });
       }
     }
