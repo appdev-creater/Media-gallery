@@ -17,6 +17,8 @@ import {
   Plus,
   RefreshCw,
   Rocket,
+  RotateCcw,
+  StopCircle,
   Trash2,
   UploadCloud,
   XCircle,
@@ -119,7 +121,9 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
   const [commitMessage, setCommitMessage] = useState(
     "Sync Kroma Vault files from AI Studio"
   );
-  const [deleteOldOnPush, setDeleteOldOnPush] = useState(true);
+  const [preserveWorkflows, setPreserveWorkflows] = useState(true);
+  const [deleteOldOnPush, setDeleteOldOnPush] = useState(false);
+  const activeAbortRef = useRef<AbortController | null>(null);
 
   const [showNewRepoForm, setShowNewRepoForm] = useState(false);
   const [newRepoName, setNewRepoName] = useState("kroma-vault-studio");
@@ -448,21 +452,35 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
     }
   };
 
+  const handleCancelActiveRequest = () => {
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+      setBusyAction(null);
+      onNotify("info", "Cancelled dashboard request.");
+    }
+  };
+
   const handlePushAll = async (runAfterPush: boolean) => {
     if (!selectedRepo) {
       onNotify("error", "Select or create a GitHub repository first.");
       return;
     }
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
     setBusyAction(runAfterPush ? "all-in-one" : "push");
     try {
       const pushResp = await authedFetch("/api/github/push", {
         method: "POST",
+        signal: controller.signal,
         body: JSON.stringify({
           owner: selectedRepo.owner,
           repo: selectedRepo.name,
           branch,
           commitMessage,
-          deleteOldWorkflows: runAfterPush ? true : deleteOldOnPush,
+          preserveWorkflows,
+          deleteOldWorkflows: !preserveWorkflows && (runAfterPush ? true : deleteOldOnPush),
         }),
       });
       const pushData = await pushResp.json();
@@ -478,12 +496,17 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
       });
 
       if (runAfterPush) {
+        const targetWorkflowId =
+          actionsWorkflows[0]?.id ?? workflowFiles[0]?.name ?? "ci.yml";
         const dispatchResp = await authedFetch(
           `/api/github/repos/${encodeURIComponent(
             selectedRepo.owner
-          )}/${encodeURIComponent(selectedRepo.name)}/workflows/ci.yml/dispatch`,
+          )}/${encodeURIComponent(
+            selectedRepo.name
+          )}/workflows/${encodeURIComponent(String(targetWorkflowId))}/dispatch`,
           {
             method: "POST",
+            signal: controller.signal,
             body: JSON.stringify({ branch }),
           }
         );
@@ -514,8 +537,14 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
 
       await loadWorkflows();
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       onNotify("error", err instanceof Error ? err.message : "Push failed.");
     } finally {
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
       setBusyAction(null);
     }
   };
@@ -583,6 +612,9 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
 
   const handleRunWorkflow = async (workflowIdOrFile: string | number, label: string) => {
     if (!selectedRepo) return;
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
     setBusyAction(`run:${workflowIdOrFile}`);
     try {
       const resp = await authedFetch(
@@ -593,6 +625,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         )}/workflows/${encodeURIComponent(String(workflowIdOrFile))}/dispatch`,
         {
           method: "POST",
+          signal: controller.signal,
           body: JSON.stringify({ branch }),
         }
       );
@@ -603,7 +636,59 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         loadWorkflows();
       }, 1500);
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
       onNotify("error", err instanceof Error ? err.message : "Run failed.");
+    } finally {
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+      setBusyAction(null);
+    }
+  };
+
+  const handleCancelRun = async (runId: number, runNumber: number) => {
+    if (!selectedRepo) return;
+    setBusyAction(`cancel-run:${runId}`);
+    try {
+      const resp = await authedFetch(
+        `/api/github/repos/${encodeURIComponent(
+          selectedRepo.owner
+        )}/${encodeURIComponent(selectedRepo.name)}/runs/${runId}/cancel`,
+        { method: "POST" }
+      );
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Failed cancelling workflow run.");
+      onNotify("info", `Requested cancellation for run #${runNumber}.`);
+      setTimeout(() => {
+        loadWorkflows();
+      }, 1200);
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Cancel failed.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRerunRun = async (runId: number, runNumber: number) => {
+    if (!selectedRepo) return;
+    setBusyAction(`rerun:${runId}`);
+    try {
+      const resp = await authedFetch(
+        `/api/github/repos/${encodeURIComponent(
+          selectedRepo.owner
+        )}/${encodeURIComponent(selectedRepo.name)}/runs/${runId}/rerun`,
+        { method: "POST" }
+      );
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Failed re-running workflow.");
+      onNotify("info", `Re-running workflow #${runNumber}.`);
+      setTimeout(() => {
+        loadWorkflows();
+      }, 1200);
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Re-run failed.");
     } finally {
       setBusyAction(null);
     }
@@ -976,7 +1061,9 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                 <Rocket className="h-4 w-4" />
               )}
               <span>
-                One-Click: Push All Files + Delete Old Workflows + Run Workflow
+                {preserveWorkflows
+                  ? "One-Click: Push Files (Keep Workflows) + Run"
+                  : "One-Click: Push All Files + Clean Workflows + Run"}
               </span>
             </button>
 
@@ -1007,18 +1094,43 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
               )}
               <span>Delete Old Workflows</span>
             </button>
+
+            {busyAction && activeAbortRef.current && (
+              <button
+                type="button"
+                onClick={handleCancelActiveRequest}
+                className="flex min-h-[44px] items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 text-xs font-semibold text-amber-600 hover:bg-amber-500/20 dark:text-amber-300"
+              >
+                <StopCircle className="h-4 w-4" />
+                <span>Cancel Request</span>
+              </button>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400">
-            <label className="flex items-center gap-2">
-              <input
-                type="checkbox"
-                checked={deleteOldOnPush}
-                onChange={(e) => setDeleteOldOnPush(e.target.checked)}
-                className="h-4 w-4 rounded accent-[#2563EB]"
-              />
-              <span>Automatically delete old remote workflows when pushing</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={preserveWorkflows}
+                  onChange={(e) => setPreserveWorkflows(e.target.checked)}
+                  className="h-4 w-4 rounded accent-[#2563EB]"
+                />
+                <span>Keep repo&apos;s existing .github/workflows untouched</span>
+              </label>
+
+              {!preserveWorkflows && (
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={deleteOldOnPush}
+                    onChange={(e) => setDeleteOldOnPush(e.target.checked)}
+                    className="h-4 w-4 rounded accent-[#2563EB]"
+                  />
+                  <span>Also delete old remote workflows when pushing</span>
+                </label>
+              )}
+            </div>
 
             <div className="flex items-center gap-3">
               <button
@@ -1241,6 +1353,37 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
+                        {run.status !== "completed" ? (
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleCancelRun(run.id, run.runNumber)}
+                            className="flex h-8 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 text-[11px] font-semibold text-amber-600 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                            title="Cancel running workflow"
+                          >
+                            {busyAction === `cancel-run:${run.id}` ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <StopCircle className="h-3 w-3" />
+                            )}
+                            <span>Cancel</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleRerunRun(run.id, run.runNumber)}
+                            className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
+                            title="Re-run workflow"
+                          >
+                            {busyAction === `rerun:${run.id}` ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3 w-3" />
+                            )}
+                            <span>Re-run</span>
+                          </button>
+                        )}
                         {isSafeGitHubHttpsUrl(run.htmlUrl) && (
                           <a
                             href={run.htmlUrl}

@@ -718,20 +718,25 @@ export function mountGitHubRoutes(app: express.Application): void {
   // Push all workspace files in one atomic commit (optionally removing old remote workflows)
   app.post("/api/github/push", requireGitHubAuth, async (req: AuthedRequest, res) => {
     try {
-      const { owner, repo, branch, commitMessage, deleteOldWorkflows } = req.body as {
-        owner?: string;
-        repo?: string;
-        branch?: string;
-        commitMessage?: string;
-        deleteOldWorkflows?: boolean;
-      };
+      const { owner, repo, branch, commitMessage, deleteOldWorkflows, preserveWorkflows } =
+        req.body as {
+          owner?: string;
+          repo?: string;
+          branch?: string;
+          commitMessage?: string;
+          deleteOldWorkflows?: boolean;
+          preserveWorkflows?: boolean;
+        };
 
       const safeOwner = validateSlug(owner, "owner");
       const safeRepo = validateSlug(repo, "repo");
       const safeBranch = validateBranch(branch || "main");
       const accessToken = req.ghSession!.accessToken;
 
-      const workspaceFiles = collectWorkspaceFiles();
+      const allWorkspaceFiles = collectWorkspaceFiles();
+      const workspaceFiles = preserveWorkflows
+        ? allWorkspaceFiles.filter((f) => !f.path.startsWith(".github/workflows/"))
+        : allWorkspaceFiles;
       const localPathSet = new Set(workspaceFiles.map((f) => f.path));
 
       // 1. Check current branch ref (initialize if repo is completely empty)
@@ -834,9 +839,9 @@ export function mountGitHubRoutes(app: express.Application): void {
       const commitData = (await commitResp.json()) as { tree: { sha: string } };
       baseTreeSha = commitData.tree.sha;
 
-      // 2. Identify old remote workflow files to delete if requested
+      // 2. Identify old remote workflow files to delete if requested (skipped when preserving workflows)
       const deletedWorkflows: string[] = [];
-      if (deleteOldWorkflows && baseTreeSha) {
+      if (deleteOldWorkflows && !preserveWorkflows && baseTreeSha) {
         const treeResp = await ghFetch(
           accessToken,
           `/repos/${safeOwner}/${safeRepo}/git/trees/${baseTreeSha}?recursive=1`
@@ -1262,6 +1267,68 @@ export function mountGitHubRoutes(app: express.Application): void {
       } catch (err: unknown) {
         res.status(400).json({
           error: err instanceof Error ? err.message : "Failed to run workflow",
+        });
+      }
+    }
+  );
+
+  // Cancel an active/queued workflow run
+  app.post(
+    "/api/github/repos/:owner/:repo/runs/:runId/cancel",
+    requireGitHubAuth,
+    async (req: AuthedRequest, res) => {
+      try {
+        const safeOwner = validateSlug(req.params.owner, "owner");
+        const safeRepo = validateSlug(req.params.repo, "repo");
+        const runId = req.params.runId;
+        if (!/^\d+$/.test(runId)) {
+          res.status(400).json({ error: "Invalid run ID." });
+          return;
+        }
+        const resp = await ghFetch(
+          req.ghSession!.accessToken,
+          `/repos/${safeOwner}/${safeRepo}/actions/runs/${runId}/cancel`,
+          { method: "POST" }
+        );
+        if (!resp.ok && resp.status !== 202) {
+          res.status(resp.status).json({ error: await readGitHubError(resp) });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (err: unknown) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Failed to cancel workflow run",
+        });
+      }
+    }
+  );
+
+  // Re-run a workflow run
+  app.post(
+    "/api/github/repos/:owner/:repo/runs/:runId/rerun",
+    requireGitHubAuth,
+    async (req: AuthedRequest, res) => {
+      try {
+        const safeOwner = validateSlug(req.params.owner, "owner");
+        const safeRepo = validateSlug(req.params.repo, "repo");
+        const runId = req.params.runId;
+        if (!/^\d+$/.test(runId)) {
+          res.status(400).json({ error: "Invalid run ID." });
+          return;
+        }
+        const resp = await ghFetch(
+          req.ghSession!.accessToken,
+          `/repos/${safeOwner}/${safeRepo}/actions/runs/${runId}/rerun`,
+          { method: "POST" }
+        );
+        if (!resp.ok && resp.status !== 201) {
+          res.status(resp.status).json({ error: await readGitHubError(resp) });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (err: unknown) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Failed to re-run workflow",
         });
       }
     }
