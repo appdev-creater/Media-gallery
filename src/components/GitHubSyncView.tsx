@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   ExternalLink,
   FileCode2,
   FolderGit2,
@@ -13,6 +14,7 @@ import {
   KeyRound,
   Loader2,
   LogOut,
+  Package,
   Play,
   Plus,
   RefreshCw,
@@ -72,6 +74,14 @@ interface WorkflowRunItem {
   runNumber: number;
   createdAt: string;
   htmlUrl: string;
+}
+
+interface RunArtifactItem {
+  id: number;
+  name: string;
+  sizeInBytes: number;
+  expired: boolean;
+  createdAt: string;
 }
 
 interface GitHubSyncViewProps {
@@ -147,6 +157,8 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
   const [workspaceFiles, setWorkspaceFiles] = useState<
     Array<{ path: string; sizeBytes: number }>
   >([]);
+  const [runArtifacts, setRunArtifacts] = useState<Record<number, RunArtifactItem[]>>({});
+  const [expandedArtifactsRunId, setExpandedArtifactsRunId] = useState<number | null>(null);
 
   const selectedRepo =
     repos.find((r) => r.fullName === selectedRepoFullName) ?? null;
@@ -335,6 +347,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
       setWorkflowFiles(data.workflowFiles || []);
       setActionsWorkflows(data.actionsWorkflows || []);
       setRuns(data.runs || []);
+      setRunArtifacts({});
     } catch (err) {
       onNotify("error", err instanceof Error ? err.message : "Could not load workflows.");
     } finally {
@@ -496,8 +509,14 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
       });
 
       if (runAfterPush) {
-        const targetWorkflowId =
-          actionsWorkflows[0]?.id ?? workflowFiles[0]?.name ?? "ci.yml";
+        const androidWorkflow =
+          actionsWorkflows.find((w) => w.path.endsWith("android-debug.yml")) ??
+          workflowFiles.find((w) => w.path.endsWith("android-debug.yml"));
+        const targetWorkflowId = androidWorkflow
+          ? "id" in androidWorkflow
+            ? androidWorkflow.id
+            : androidWorkflow.name
+          : "android-debug.yml";
         const dispatchResp = await authedFetch(
           `/api/github/repos/${encodeURIComponent(
             selectedRepo.owner
@@ -589,7 +608,10 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
           method: "POST",
           body: JSON.stringify({
             branch,
-            keepPaths: [".github/workflows/ci.yml"],
+            keepPaths: [
+              ".github/workflows/ci.yml",
+              ".github/workflows/android-debug.yml",
+            ],
           }),
         }
       );
@@ -600,7 +622,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         "info",
         count > 0
           ? `Deleted ${count} old workflow file(s).`
-          : "No old workflow files found (ci.yml kept)."
+          : "No old workflow files found (ci.yml & android-debug.yml kept)."
       );
       await loadWorkflows();
     } catch (err) {
@@ -710,6 +732,64 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
       onNotify("info", `Removed workflow run #${runId}`);
     } catch (err) {
       onNotify("error", err instanceof Error ? err.message : "Could not delete run.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleArtifacts = async (runId: number) => {
+    if (!selectedRepo) return;
+    if (expandedArtifactsRunId === runId) {
+      setExpandedArtifactsRunId(null);
+      return;
+    }
+    setExpandedArtifactsRunId(runId);
+    if (runArtifacts[runId]) return;
+
+    setBusyAction(`artifacts:${runId}`);
+    try {
+      const resp = await authedFetch(
+        `/api/github/repos/${encodeURIComponent(
+          selectedRepo.owner
+        )}/${encodeURIComponent(selectedRepo.name)}/runs/${runId}/artifacts`
+      );
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.error || "Could not load artifacts.");
+      setRunArtifacts((prev) => ({ ...prev, [runId]: data.artifacts || [] }));
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Failed loading artifacts.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadArtifact = async (artifact: RunArtifactItem) => {
+    if (!selectedRepo) return;
+    setBusyAction(`dl-art:${artifact.id}`);
+    try {
+      const resp = await authedFetch(
+        `/api/github/repos/${encodeURIComponent(
+          selectedRepo.owner
+        )}/${encodeURIComponent(
+          selectedRepo.name
+        )}/artifacts/${artifact.id}/download?name=${encodeURIComponent(artifact.name)}`
+      );
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.error || "Artifact download failed.");
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${artifact.name}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 4000);
+      onNotify("info", `Downloaded ${artifact.name}.zip`);
+    } catch (err) {
+      onNotify("error", err instanceof Error ? err.message : "Download failed.");
     } finally {
       setBusyAction(null);
     }
@@ -957,6 +1037,8 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                   onChange={(e) => {
                     const next = e.target.value;
                     setSelectedRepoFullName(next);
+                    setExpandedArtifactsRunId(null);
+                    setRunArtifacts({});
                     const found = repos.find((r) => r.fullName === next);
                     if (found) setBranch(found.defaultBranch || "main");
                   }}
@@ -1062,8 +1144,8 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
               )}
               <span>
                 {preserveWorkflows
-                  ? "One-Click: Push Files (Keep Workflows) + Run"
-                  : "One-Click: Push All Files + Clean Workflows + Run"}
+                  ? "One-Click: Push Files & Build Debug APK/Bundle"
+                  : "One-Click: Push All + Clean Workflows & Build Debug"}
               </span>
             </button>
 
@@ -1116,7 +1198,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                   onChange={(e) => setPreserveWorkflows(e.target.checked)}
                   className="h-4 w-4 rounded accent-[#2563EB]"
                 />
-                <span>Keep repo&apos;s existing .github/workflows untouched</span>
+                <span>Keep repo&apos;s ci.yml untouched (still pushes android-debug.yml)</span>
               </label>
 
               {!preserveWorkflows && (
@@ -1326,86 +1408,148 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                   const isSuccess = run.conclusion === "success";
                   const isFail =
                     run.conclusion === "failure" || run.conclusion === "cancelled";
+                  const artifactsOpen = expandedArtifactsRunId === run.id;
+                  const artifactsList = runArtifacts[run.id];
                   return (
                     <div
                       key={run.id}
-                      className="flex items-center justify-between gap-3 rounded-xl border border-black/10 bg-zinc-50 p-3 dark:border-white/10 dark:bg-[#0B0C0F]"
+                      className="rounded-xl border border-black/10 bg-zinc-50 p-3 dark:border-white/10 dark:bg-[#0B0C0F]"
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        {run.status !== "completed" ? (
-                          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#2563EB]" />
-                        ) : isSuccess ? (
-                          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
-                        ) : isFail ? (
-                          <XCircle className="h-4 w-4 shrink-0 text-rose-500" />
-                        ) : (
-                          <Clock className="h-4 w-4 shrink-0 text-zinc-400" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
-                            {run.name} #{run.runNumber}
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          {run.status !== "completed" ? (
+                            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#2563EB]" />
+                          ) : isSuccess ? (
+                            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-500" />
+                          ) : isFail ? (
+                            <XCircle className="h-4 w-4 shrink-0 text-rose-500" />
+                          ) : (
+                            <Clock className="h-4 w-4 shrink-0 text-zinc-400" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
+                              {run.name} #{run.runNumber}
+                            </div>
+                            <div className="truncate font-mono-tabular text-[11px] text-zinc-500">
+                              {run.headBranch} · {run.event} ·{" "}
+                              {run.conclusion || run.status}
+                            </div>
                           </div>
-                          <div className="truncate font-mono-tabular text-[11px] text-zinc-500">
-                            {run.headBranch} · {run.event} ·{" "}
-                            {run.conclusion || run.status}
-                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {isSuccess && (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyAction)}
+                              onClick={() => handleToggleArtifacts(run.id)}
+                              className="flex h-8 items-center gap-1 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-2.5 text-[11px] font-semibold text-emerald-600 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-400"
+                              title="Show downloadable debug APK / bundle artifacts"
+                            >
+                              {busyAction === `artifacts:${run.id}` ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Package className="h-3 w-3" />
+                              )}
+                              <span>Bundles</span>
+                            </button>
+                          )}
+                          {run.status !== "completed" ? (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyAction)}
+                              onClick={() => handleCancelRun(run.id, run.runNumber)}
+                              className="flex h-8 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 text-[11px] font-semibold text-amber-600 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
+                              title="Cancel running workflow"
+                            >
+                              {busyAction === `cancel-run:${run.id}` ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <StopCircle className="h-3 w-3" />
+                              )}
+                              <span>Cancel</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={Boolean(busyAction)}
+                              onClick={() => handleRerunRun(run.id, run.runNumber)}
+                              className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
+                              title="Re-run workflow"
+                            >
+                              {busyAction === `rerun:${run.id}` ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <RotateCcw className="h-3 w-3" />
+                              )}
+                              <span>Re-run</span>
+                            </button>
+                          )}
+                          {isSafeGitHubHttpsUrl(run.htmlUrl) && (
+                            <a
+                              href={run.htmlUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
+                            >
+                              <span>Logs</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            disabled={Boolean(busyAction)}
+                            onClick={() => handleDeleteRun(run.id)}
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/10 hover:text-rose-500"
+                            aria-label={`Delete run ${run.runNumber}`}
+                            title="Delete workflow run"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {run.status !== "completed" ? (
-                          <button
-                            type="button"
-                            disabled={Boolean(busyAction)}
-                            onClick={() => handleCancelRun(run.id, run.runNumber)}
-                            className="flex h-8 items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-2.5 text-[11px] font-semibold text-amber-600 hover:bg-amber-500/20 disabled:opacity-50 dark:text-amber-300"
-                            title="Cancel running workflow"
-                          >
-                            {busyAction === `cancel-run:${run.id}` ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <StopCircle className="h-3 w-3" />
-                            )}
-                            <span>Cancel</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={Boolean(busyAction)}
-                            onClick={() => handleRerunRun(run.id, run.runNumber)}
-                            className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
-                            title="Re-run workflow"
-                          >
-                            {busyAction === `rerun:${run.id}` ? (
-                              <Loader2 className="h-3 w-3 animate-spin" />
-                            ) : (
-                              <RotateCcw className="h-3 w-3" />
-                            )}
-                            <span>Re-run</span>
-                          </button>
-                        )}
-                        {isSafeGitHubHttpsUrl(run.htmlUrl) && (
-                          <a
-                            href={run.htmlUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex h-8 items-center gap-1 rounded-lg border border-black/10 px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-white/10 dark:text-zinc-300 dark:hover:bg-white/10"
-                          >
-                            <span>Logs</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          disabled={Boolean(busyAction)}
-                          onClick={() => handleDeleteRun(run.id)}
-                          className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-400 hover:bg-rose-500/10 hover:text-rose-500"
-                          aria-label={`Delete run ${run.runNumber}`}
-                          title="Delete workflow run"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                      {artifactsOpen && (
+                        <div className="mt-2.5 space-y-1.5 border-t border-black/10 pt-2.5 dark:border-white/10">
+                          {!artifactsList ? (
+                            <div className="text-[11px] text-zinc-500">Loading build bundles…</div>
+                          ) : artifactsList.length === 0 ? (
+                            <div className="text-[11px] text-zinc-500">
+                              No build artifacts uploaded by this workflow run.
+                            </div>
+                          ) : (
+                            artifactsList.map((art) => (
+                              <div
+                                key={art.id}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-black/10 bg-white px-2.5 py-2 dark:border-white/10 dark:bg-[#111216]"
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate font-mono-tabular text-[11px] font-semibold text-zinc-900 dark:text-white">
+                                    {art.name}.zip
+                                  </div>
+                                  <div className="font-mono-tabular text-[10px] text-zinc-500">
+                                    {formatBytes(art.sizeInBytes)}
+                                    {art.expired ? " · Expired" : ""}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={art.expired || Boolean(busyAction)}
+                                  onClick={() => handleDownloadArtifact(art)}
+                                  className="flex h-8 items-center gap-1 rounded-lg bg-[#2563EB] px-2.5 text-[11px] font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+                                >
+                                  {busyAction === `dl-art:${art.id}` ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <Download className="h-3 w-3" />
+                                  )}
+                                  <span>Download</span>
+                                </button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })

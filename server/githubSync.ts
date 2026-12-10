@@ -53,11 +53,13 @@ const WORKFLOW_ID_RE = /^[A-Za-z0-9._-]{1,120}$/;
 
 const EXCLUDED_DIRS = new Set([
   ".git",
+  ".gradle",
   "node_modules",
   "dist",
   "build",
   "coverage",
   ".aistudio",
+  "dev-dist",
 ]);
 
 function pruneExpiredMaps(): void {
@@ -213,6 +215,7 @@ function collectWorkspaceFiles(): WorkspaceFileEntry[] {
 
       if (entry.isDirectory()) {
         if (EXCLUDED_DIRS.has(entry.name)) continue;
+        if (relPath === "android/app/src/main/assets") continue;
         walk(resolved, relPath);
       } else if (entry.isFile()) {
         if (entry.name === ".DS_Store" || entry.name.endsWith(".log")) continue;
@@ -735,7 +738,7 @@ export function mountGitHubRoutes(app: express.Application): void {
 
       const allWorkspaceFiles = collectWorkspaceFiles();
       const workspaceFiles = preserveWorkflows
-        ? allWorkspaceFiles.filter((f) => !f.path.startsWith(".github/workflows/"))
+        ? allWorkspaceFiles.filter((f) => f.path !== ".github/workflows/ci.yml")
         : allWorkspaceFiles;
       const localPathSet = new Set(workspaceFiles.map((f) => f.path));
 
@@ -1360,6 +1363,110 @@ export function mountGitHubRoutes(app: express.Application): void {
       } catch (err: unknown) {
         res.status(400).json({
           error: err instanceof Error ? err.message : "Failed to delete workflow run",
+        });
+      }
+    }
+  );
+
+  // List downloadable artifacts produced by a workflow run
+  app.get(
+    "/api/github/repos/:owner/:repo/runs/:runId/artifacts",
+    requireGitHubAuth,
+    async (req: AuthedRequest, res) => {
+      try {
+        const safeOwner = validateSlug(req.params.owner, "owner");
+        const safeRepo = validateSlug(req.params.repo, "repo");
+        const runId = req.params.runId;
+        if (!/^\d+$/.test(runId)) {
+          res.status(400).json({ error: "Invalid run ID." });
+          return;
+        }
+        const resp = await ghFetch(
+          req.ghSession!.accessToken,
+          `/repos/${safeOwner}/${safeRepo}/actions/runs/${runId}/artifacts`
+        );
+        if (!resp.ok) {
+          res.status(resp.status).json({ error: await readGitHubError(resp) });
+          return;
+        }
+        const data = (await resp.json()) as {
+          artifacts?: Array<{
+            id: number;
+            name: string;
+            size_in_bytes: number;
+            expired: boolean;
+            created_at: string;
+          }>;
+        };
+        const artifacts = (data.artifacts || []).map((a) => ({
+          id: a.id,
+          name: a.name,
+          sizeInBytes: a.size_in_bytes,
+          expired: a.expired,
+          createdAt: a.created_at,
+        }));
+        res.json({ artifacts });
+      } catch (err: unknown) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Failed loading artifacts",
+        });
+      }
+    }
+  );
+
+  // Download a workflow artifact zip via authenticated server proxy
+  app.get(
+    "/api/github/repos/:owner/:repo/artifacts/:artifactId/download",
+    requireGitHubAuth,
+    async (req: AuthedRequest, res) => {
+      try {
+        const safeOwner = validateSlug(req.params.owner, "owner");
+        const safeRepo = validateSlug(req.params.repo, "repo");
+        const artifactId = req.params.artifactId;
+        if (!/^\d+$/.test(artifactId)) {
+          res.status(400).json({ error: "Invalid artifact ID." });
+          return;
+        }
+
+        const rawName =
+          typeof req.query.name === "string" ? req.query.name : `artifact-${artifactId}`;
+        const safeFilename =
+          rawName.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 80) || `artifact-${artifactId}`;
+
+        const metaResp = await ghFetch(
+          req.ghSession!.accessToken,
+          `/repos/${safeOwner}/${safeRepo}/actions/artifacts/${artifactId}/zip`,
+          { redirect: "manual" }
+        );
+
+        let zipResp: globalThis.Response;
+        if (metaResp.status >= 300 && metaResp.status < 400) {
+          const location = metaResp.headers.get("location");
+          if (!location || !location.startsWith("https://")) {
+            res.status(502).json({ error: "Invalid artifact download redirect." });
+            return;
+          }
+          zipResp = await fetch(location);
+        } else {
+          zipResp = metaResp;
+        }
+
+        if (!zipResp.ok) {
+          res.status(zipResp.status).json({ error: await readGitHubError(zipResp) });
+          return;
+        }
+
+        const buffer = Buffer.from(await zipResp.arrayBuffer());
+        res.setHeader("Content-Type", "application/zip");
+        res.setHeader(
+          "Content-Disposition",
+          `attachment; filename="${safeFilename}.zip"`
+        );
+        res.setHeader("Content-Length", String(buffer.length));
+        res.send(buffer);
+      } catch (err: unknown) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Artifact download failed",
         });
       }
     }
