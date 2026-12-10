@@ -1,0 +1,1 @@
+# Kroma Vault ProGuard rules
