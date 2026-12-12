@@ -7,7 +7,6 @@ import {
   Lock,
   Moon,
   Plus,
-  RefreshCw,
   ScanFace,
   Smartphone,
   Sun,
@@ -116,10 +115,20 @@ export default function App() {
   const [devicePermissionGranted, setDevicePermissionGranted] = useState<boolean>(() =>
     hasAndroidMediaPermission()
   );
-  const [syncingDeviceMedia, setSyncingDeviceMedia] = useState(false);
+  const mediaRef = useRef<MediaItem[]>([]);
+  const foldersRef = useRef<GalleryFolder[]>([]);
+  const autoPromptedRef = useRef(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
+
+  useEffect(() => {
+    mediaRef.current = media;
+  }, [media]);
+
+  useEffect(() => {
+    foldersRef.current = folders;
+  }, [folders]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -130,12 +139,14 @@ export default function App() {
   const syncAndroidGallery = useCallback(
     async (baseMedia: MediaItem[], baseFolders: GalleryFolder[]) => {
       if (!isAndroidNativeApp()) return;
-      setSyncingDeviceMedia(true);
-      try {
-        const rawHidden = localStorage.getItem("kroma_hidden_device_ids");
-        const hiddenIds = new Set<string>(rawHidden ? JSON.parse(rawHidden) : []);
-        const deviceItems = await fetchAndroidDeviceMedia(240);
-        if (deviceItems.length === 0) return;
+      const rawHidden = localStorage.getItem("kroma_hidden_device_ids");
+      const hiddenIds = new Set<string>(rawHidden ? JSON.parse(rawHidden) : []);
+      const deviceItems = await fetchAndroidDeviceMedia(500);
+      const nonDeviceItems = baseMedia.filter((m) => !m.id.startsWith("device_"));
+      if (deviceItems.length === 0) {
+        setMedia(nonDeviceItems);
+        return;
+      }
 
         const nextFolders = [...baseFolders];
         const folderIdByName = new Map(
@@ -205,15 +216,11 @@ export default function App() {
           }
         }
 
-        const nonDeviceItems = baseMedia.filter((m) => !m.id.startsWith("device_"));
         const combined = [...mergedDeviceItems, ...nonDeviceItems].sort(
           (a, b) => b.createdAt - a.createdAt
         );
         setFolders(nextFolders);
         setMedia(combined);
-      } finally {
-        setSyncingDeviceMedia(false);
-      }
     },
     []
   );
@@ -225,9 +232,18 @@ export default function App() {
         setFolders(data.folders);
         setProfiles(data.profiles);
         setAngles(data.angles);
-        if (isAndroidNativeApp() && hasAndroidMediaPermission()) {
-          setDevicePermissionGranted(true);
-          await syncAndroidGallery(data.media, data.folders);
+        if (isAndroidNativeApp()) {
+          if (hasAndroidMediaPermission()) {
+            setDevicePermissionGranted(true);
+            await syncAndroidGallery(data.media, data.folders);
+          } else if (!autoPromptedRef.current) {
+            autoPromptedRef.current = true;
+            const granted = await requestAndroidMediaPermission();
+            setDevicePermissionGranted(granted);
+            if (granted) {
+              await syncAndroidGallery(data.media, data.folders);
+            }
+          }
         }
       })
       .catch((err) => {
@@ -238,6 +254,20 @@ export default function App() {
         });
       })
       .finally(() => setLoading(false));
+  }, [syncAndroidGallery]);
+
+  useEffect(() => {
+    if (!isAndroidNativeApp()) return;
+    window.__onKromaAppResumed = () => {
+      const granted = hasAndroidMediaPermission();
+      setDevicePermissionGranted(granted);
+      if (granted) {
+        syncAndroidGallery(mediaRef.current, foldersRef.current);
+      }
+    };
+    return () => {
+      delete window.__onKromaAppResumed;
+    };
   }, [syncAndroidGallery]);
 
   useEffect(() => {
@@ -751,7 +781,7 @@ export default function App() {
     { id: "folders", label: "Folders", icon: FolderOpen },
     { id: "faces", label: "Faces", icon: ScanFace },
     { id: "vault", label: "Vault", icon: Lock },
-    { id: "github", label: "GitHub", icon: Github },
+    ...(!isAndroidApp ? [{ id: "github" as MainTab, label: "GitHub", icon: Github }] : []),
   ];
 
   return (
@@ -880,7 +910,7 @@ export default function App() {
           <>
             {activeTab === "photos" && (
               <>
-                {isAndroidApp && (
+                {isAndroidApp && !devicePermissionGranted && (
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/10 bg-white px-4 py-3 dark:border-white/10 dark:bg-[#111216]">
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#2563EB]/15 text-[#2563EB] dark:text-[#60A5FA]">
@@ -888,51 +918,32 @@ export default function App() {
                       </div>
                       <div className="min-w-0">
                         <p className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
-                          {devicePermissionGranted
-                            ? "Phone Gallery Connected"
-                            : "Load Your Phone Photos & Videos"}
+                          Allow Gallery Access
                         </p>
                         <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                          {devicePermissionGranted
-                            ? "Real device albums, offline face masks, native share & downloads active"
-                            : "Grant media permission to browse Camera, Screenshots & Albums directly"}
+                          Grant photo and video permission to display your phone albums directly
                         </p>
                       </div>
                     </div>
 
-                    {devicePermissionGranted ? (
-                      <button
-                        type="button"
-                        disabled={syncingDeviceMedia}
-                        onClick={() => syncAndroidGallery(media, folders)}
-                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-black/10 bg-zinc-50 px-3.5 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-100 dark:border-white/15 dark:bg-white/[0.05] dark:text-white dark:hover:bg-white/10 whitespace-nowrap disabled:opacity-50"
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 ${syncingDeviceMedia ? "animate-spin" : ""}`}
-                        />
-                        <span>{syncingDeviceMedia ? "Syncing..." : "Sync Phone"}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const granted = await requestAndroidMediaPermission();
-                          setDevicePermissionGranted(granted);
-                          if (granted) {
-                            await syncAndroidGallery(media, folders);
-                            showToast("info", "Loaded photos & videos from phone gallery.");
-                          } else {
-                            showToast(
-                              "error",
-                              "Media permission is required to browse phone albums."
-                            );
-                          }
-                        }}
-                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
-                      >
-                        <span>Allow Gallery Access</span>
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const granted = await requestAndroidMediaPermission();
+                        setDevicePermissionGranted(granted);
+                        if (granted) {
+                          await syncAndroidGallery(media, folders);
+                        } else {
+                          showToast(
+                            "error",
+                            "Media permission is required to view photos & videos on this phone."
+                          );
+                        }
+                      }}
+                      className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
+                    >
+                      <span>Allow Access</span>
+                    </button>
                   </div>
                 )}
 
@@ -1082,7 +1093,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === "github" && (
+            {!isAndroidApp && activeTab === "github" && (
               <GitHubSyncView
                 auth={githubAuth}
                 onChangeAuth={setGithubAuth}
@@ -1101,13 +1112,15 @@ export default function App() {
           </span>
           <div className="flex items-center gap-4">
             <PWAInstallButton compact />
-            <button
-              type="button"
-              onClick={() => setShowAndroidModal(true)}
-              className="hover:text-zinc-900 dark:hover:text-white"
-            >
-              Android 7+ Kotlin Architecture
-            </button>
+            {!isAndroidApp && (
+              <button
+                type="button"
+                onClick={() => setShowAndroidModal(true)}
+                className="hover:text-zinc-900 dark:hover:text-white"
+              >
+                Android 7+ Kotlin Architecture
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setDarkMode((d) => !d)}
@@ -1122,7 +1135,9 @@ export default function App() {
 
       {/* Mobile Ergonomic Thumb-Zone Bottom Tab Bar */}
       <nav
-        className="fixed bottom-0 left-0 right-0 z-30 grid min-h-16 grid-cols-5 border-t border-black/10 bg-[#F7F7F5]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/95 md:hidden"
+        className={`fixed bottom-0 left-0 right-0 z-30 grid min-h-16 ${
+          isAndroidApp ? "grid-cols-4" : "grid-cols-5"
+        } border-t border-black/10 bg-[#F7F7F5]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/95 md:hidden`}
         aria-label="Primary Mobile Navigation"
       >
         {navItems.map((nav) => {

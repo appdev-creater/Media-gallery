@@ -167,11 +167,14 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
   const [loadingWorkflows, setLoadingWorkflows] = useState(false);
 
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [progressStep, setProgressStep] = useState<string | null>(null);
   const [lastPushSummary, setLastPushSummary] = useState<{
     commitSha: string;
     commitUrl: string;
     filesPushed: number;
     deletedWorkflows: string[];
+    deletedRunsCount?: number;
+    deletedArtifactsCount?: number;
   } | null>(null);
 
   const [showFilesList, setShowFilesList] = useState(false);
@@ -506,6 +509,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
       activeAbortRef.current.abort();
       activeAbortRef.current = null;
       setBusyAction(null);
+      setProgressStep(null);
       onNotify("info", "Cancelled dashboard request.");
     }
   };
@@ -519,12 +523,16 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
     const controller = new AbortController();
     activeAbortRef.current = controller;
     setBusyAction(runAfterPush ? "all-in-one" : "push");
+    setProgressStep(null);
     try {
       const shouldCleanOld = runAfterPush || deleteOldOnPush;
       let preDeleted: string[] = [];
+      let deletedArtifactsCount = 0;
+      let deletedRunsCount = 0;
 
-      // Step 1: First delete old remote workflows while keeping android-debug.yml (and ci.yml if opted)
+      // Step 1: First delete old remote workflows, old artifacts, and completed runs while keeping active runs
       if (shouldCleanOld) {
+        setProgressStep("Step 1/2: Deleting old workflows & artifacts...");
         const keepPaths = preserveWorkflows
           ? [".github/workflows/ci.yml", ".github/workflows/android-debug.yml"]
           : [".github/workflows/android-debug.yml"];
@@ -535,19 +543,35 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
           {
             method: "POST",
             signal: controller.signal,
-            body: JSON.stringify({ branch, keepPaths }),
+            body: JSON.stringify({
+              branch,
+              keepPaths,
+              deleteOldArtifacts: true,
+              deleteOldRuns: true,
+            }),
           }
         );
         const cleanData = await cleanResp.json();
         if (!cleanResp.ok) {
           throw new Error(
-            cleanData.error || "Failed deleting old workflows before push."
+            cleanData.error || "Failed deleting old workflows and artifacts before push."
           );
         }
         preDeleted = cleanData.deletedPaths || [];
+        deletedArtifactsCount = Number(cleanData.deletedArtifactsCount || 0);
+        deletedRunsCount = Number(cleanData.deletedRunsCount || 0);
+        setExpandedArtifactsRunId(null);
+        setExpandedJobsRunId(null);
+        setRunArtifacts({});
+        setRunJobs({});
       }
 
       // Step 2: Push all workspace files & updated android-debug.yml
+      setProgressStep(
+        runAfterPush
+          ? "Step 2/2: Pushing files & running Android APK workflow..."
+          : "Pushing workspace files..."
+      );
       const pushResp = await authedFetch("/api/github/push", {
         method: "POST",
         signal: controller.signal,
@@ -574,7 +598,17 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         commitUrl: pushData.commitUrl,
         filesPushed: pushData.filesPushed,
         deletedWorkflows: allDeleted,
+        deletedRunsCount,
+        deletedArtifactsCount,
       });
+
+      const cleanupSummary = [
+        allDeleted.length > 0 ? `${allDeleted.length} workflow(s)` : null,
+        deletedRunsCount > 0 ? `${deletedRunsCount} old run(s)` : null,
+        deletedArtifactsCount > 0 ? `${deletedArtifactsCount} artifact(s)` : null,
+      ]
+        .filter(Boolean)
+        .join(", ");
 
       // Step 3: Trigger Android Debug APK & Bundle workflow (skipping duplicate if push already started it)
       if (runAfterPush) {
@@ -611,23 +645,17 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         if (alreadyTriggeredByPush) {
           onNotify(
             "info",
-            `Deleted ${allDeleted.length} old workflow(s), pushed ${pushData.filesPushed} files, and Android Debug build is running on ${branch}!`
+            `${cleanupSummary ? `Cleaned ${cleanupSummary}, pushed` : "Pushed"} ${
+              pushData.filesPushed
+            } files, and Android Debug build is running on ${branch}!`
           );
         } else {
-          const androidWorkflow =
-            actionsWorkflows.find((w) => w.path.endsWith("android-debug.yml")) ??
-            workflowFiles.find((w) => w.path.endsWith("android-debug.yml"));
-          const targetWorkflowId = androidWorkflow
-            ? "id" in androidWorkflow
-              ? androidWorkflow.id
-              : androidWorkflow.name
-            : "android-debug.yml";
           const dispatchResp = await authedFetch(
             `/api/github/repos/${encodeURIComponent(
               selectedRepo.owner
             )}/${encodeURIComponent(
               selectedRepo.name
-            )}/workflows/${encodeURIComponent(String(targetWorkflowId))}/dispatch`,
+            )}/workflows/${encodeURIComponent("android-debug.yml")}/dispatch`,
             {
               method: "POST",
               signal: controller.signal,
@@ -638,12 +666,14 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
           if (!dispatchResp.ok) {
             onNotify(
               "error",
-              `Pushed ${pushData.filesPushed} files, but workflow dispatch returned: ${dispatchData.error}`
+              `Pushed ${pushData.filesPushed} files, but workflow run failed: ${dispatchData.error}`
             );
           } else {
             onNotify(
               "info",
-              `Deleted ${allDeleted.length} old workflow(s), pushed ${pushData.filesPushed} files, and started Android Debug build on ${branch}!`
+              `${cleanupSummary ? `Cleaned ${cleanupSummary}, pushed` : "Pushed"} ${
+                pushData.filesPushed
+              } files, and started Android Debug build on ${branch}!`
             );
           }
         }
@@ -651,7 +681,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         onNotify(
           "info",
           `Pushed ${pushData.filesPushed} files to ${selectedRepo.fullName} (${branch})${
-            allDeleted.length ? ` · Removed ${allDeleted.length} old workflow(s)` : ""
+            cleanupSummary ? ` · Cleaned ${cleanupSummary}` : ""
           }.`
         );
       }
@@ -672,6 +702,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         activeAbortRef.current = null;
       }
       setBusyAction(null);
+      setProgressStep(null);
     }
   };
 
@@ -707,6 +738,9 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
     if (!selectedRepo) return;
     setBusyAction("del-old");
     try {
+      const keepPaths = preserveWorkflows
+        ? [".github/workflows/ci.yml", ".github/workflows/android-debug.yml"]
+        : [".github/workflows/android-debug.yml"];
       const resp = await authedFetch(
         `/api/github/repos/${encodeURIComponent(
           selectedRepo.owner
@@ -715,21 +749,31 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
           method: "POST",
           body: JSON.stringify({
             branch,
-            keepPaths: [
-              ".github/workflows/ci.yml",
-              ".github/workflows/android-debug.yml",
-            ],
+            keepPaths,
+            deleteOldArtifacts: true,
+            deleteOldRuns: true,
           }),
         }
       );
       const data = await resp.json();
-      if (!resp.ok) throw new Error(data.error || "Failed cleaning workflows.");
-      const count = (data.deletedPaths || []).length;
+      if (!resp.ok) throw new Error(data.error || "Failed cleaning workflows and artifacts.");
+      const wfCount = (data.deletedPaths || []).length;
+      const runCount = Number(data.deletedRunsCount || 0);
+      const artCount = Number(data.deletedArtifactsCount || 0);
+      setExpandedArtifactsRunId(null);
+      setExpandedJobsRunId(null);
+      setRunArtifacts({});
+      setRunJobs({});
+      const parts = [
+        wfCount > 0 ? `${wfCount} old workflow file(s)` : null,
+        runCount > 0 ? `${runCount} completed run(s)` : null,
+        artCount > 0 ? `${artCount} old artifact(s)` : null,
+      ].filter(Boolean);
       onNotify(
         "info",
-        count > 0
-          ? `Deleted ${count} old workflow file(s).`
-          : "No old workflow files found (ci.yml & android-debug.yml kept)."
+        parts.length > 0
+          ? `Deleted ${parts.join(", ")}.`
+          : "No old workflows, completed runs, or artifacts found."
       );
       await loadWorkflows();
     } catch (err) {
@@ -1300,8 +1344,8 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
               )}
               <span>
                 {preserveWorkflows
-                  ? "One-Click: Delete Old Workflows, Push All & Run"
-                  : "One-Click: Clean All Workflows, Push All & Run"}
+                  ? "One-Click: Delete Old & Artifacts, Push & Run"
+                  : "One-Click: Clean All & Artifacts, Push & Run"}
               </span>
             </button>
 
@@ -1330,7 +1374,23 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
               ) : (
                 <Trash2 className="h-4 w-4" />
               )}
-              <span>Delete Old Workflows</span>
+              <span>1. Delete Old &amp; Artifacts</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={Boolean(busyAction) || !selectedRepo}
+              onClick={() =>
+                handleRunWorkflow("android-debug.yml", "Android Debug APK & Bundle")
+              }
+              className="flex min-h-[44px] items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 text-xs font-semibold text-emerald-700 hover:bg-emerald-500/20 disabled:opacity-50 dark:text-emerald-400"
+            >
+              {busyAction === "run:android-debug.yml" ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Play className="h-4 w-4" />
+              )}
+              <span>2. Run Workflow</span>
             </button>
 
             {busyAction && activeAbortRef.current && (
@@ -1344,6 +1404,13 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
               </button>
             )}
           </div>
+
+          {progressStep && (
+            <div className="flex items-center gap-2 rounded-xl border border-[#2563EB]/30 bg-[#2563EB]/10 px-3.5 py-2 text-xs font-medium text-[#2563EB] dark:text-[#60A5FA]">
+              <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+              <span>{progressStep}</span>
+            </div>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-500 dark:text-zinc-400">
             <div className="flex flex-wrap items-center gap-4">
@@ -1364,7 +1431,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                   onChange={(e) => setDeleteOldOnPush(e.target.checked)}
                   className="h-4 w-4 rounded accent-[#2563EB]"
                 />
-                <span>Delete old remote workflows first when pushing</span>
+                <span>Delete old workflows, runs &amp; artifacts first when pushing</span>
               </label>
             </div>
 
@@ -1402,7 +1469,11 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                   {lastPushSummary.commitSha.slice(0, 7)}
                 </code>
                 {lastPushSummary.deletedWorkflows.length > 0 &&
-                  ` · Deleted ${lastPushSummary.deletedWorkflows.length} old workflow(s)`}
+                  ` · Deleted ${lastPushSummary.deletedWorkflows.length} workflow(s)`}
+                {Boolean(lastPushSummary.deletedRunsCount) &&
+                  ` · Deleted ${lastPushSummary.deletedRunsCount} old run(s)`}
+                {Boolean(lastPushSummary.deletedArtifactsCount) &&
+                  ` · Deleted ${lastPushSummary.deletedArtifactsCount} artifact(s)`}
               </span>
               {isSafeGitHubHttpsUrl(lastPushSummary.commitUrl) && (
                 <a
@@ -1500,13 +1571,13 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                           disabled={Boolean(busyAction)}
                           onClick={() =>
                             handleRunWorkflow(
-                              matchedAction ? matchedAction.id : wf.name,
+                              wf.name,
                               matchedAction?.name || wf.name
                             )
                           }
                           className="flex h-9 items-center gap-1.5 rounded-lg bg-[#2563EB] px-3 text-xs font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-50"
                         >
-                          {busyAction === `run:${matchedAction ? matchedAction.id : wf.name}` ? (
+                          {busyAction === `run:${wf.name}` ? (
                             <Loader2 className="h-3.5 w-3.5 animate-spin" />
                           ) : (
                             <Play className="h-3.5 w-3.5" />
@@ -1544,11 +1615,12 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                   Recent Workflow Runs
                 </h2>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  APK &amp; Debug Bundles appear under{" "}
+                  The single native <span className="font-mono-tabular">app-debug.apk</span>{" "}
+                  artifact appears under{" "}
                   <strong className="text-zinc-800 dark:text-zinc-200">
                     Android Debug APK &amp; Bundle
                   </strong>{" "}
-                  runs (not <span className="font-mono-tabular">ci.yml</span>).
+                  runs.
                 </p>
               </div>
               <span className="font-mono-tabular text-xs text-zinc-500">

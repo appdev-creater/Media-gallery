@@ -5,10 +5,35 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: write
+
 jobs:
   build-android-debug:
     runs-on: ubuntu-latest
     steps:
+      - name: Clean up old artifacts and completed runs
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        run: |
+          echo "Cleaning up old GitHub Actions artifacts..."
+          gh api --paginate "repos/${REPO}/actions/artifacts?per_page=100" --jq ".artifacts[] | select((.workflow_run.id // 0) != ${CURRENT_RUN_ID}) | .id" | while read -r art_id; do
+            if [ -n "$art_id" ]; then
+              gh api -X DELETE "repos/${REPO}/actions/artifacts/${art_id}" || true
+            fi
+          done
+
+          echo "Cleaning up old completed workflow runs (keeping active runs and ci.yml)..."
+          gh api --paginate "repos/${REPO}/actions/runs?per_page=100" --jq ".workflow_runs[] | select(.id != ${CURRENT_RUN_ID} and .status == \"completed\" and ((.path // \"\") | endswith(\"/ci.yml\") | not)) | .id" | while read -r old_run_id; do
+            if [ -n "$old_run_id" ]; then
+              gh api -X DELETE "repos/${REPO}/actions/runs/${old_run_id}" || true
+            fi
+          done
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -28,6 +53,7 @@ jobs:
           rm -rf android/app/src/main/assets
           mkdir -p android/app/src/main/assets
           cp -r dist/. android/app/src/main/assets/
+          rm -rf android/app/src/main/assets/assets/aistudio
 
       - name: Setup Java 17
         uses: actions/setup-java@v5
@@ -45,27 +71,13 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Build Android Debug APK and Debug Bundle (.aab)
+      - name: Build Android Debug APK
         working-directory: android
-        run: gradle assembleDebug bundleDebug --no-daemon --stacktrace
+        run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload Debug APK (app-debug.apk)
+      - name: Upload Native Android APK (app-debug.apk)
         uses: actions/upload-artifact@v4
         with:
           name: kroma-vault-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-
-      - name: Upload Debug Bundle (app-debug.aab)
-        uses: actions/upload-artifact@v4
-        with:
-          name: kroma-vault-debug-bundle
-          path: android/app/build/outputs/bundle/debug/app-debug.aab
-          if-no-files-found: error
-
-      - name: Upload Web Build Bundle (dist)
-        uses: actions/upload-artifact@v4
-        with:
-          name: kroma-vault-web-dist
-          path: dist/
           if-no-files-found: error

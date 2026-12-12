@@ -3,7 +3,7 @@ import type { AnalyzeFaceApiResponse } from "./faceAnalysisClient";
 export interface AndroidDeviceMediaItem {
   id: string;
   title: string;
-  type: "photo" | "video";
+  type: "photo" | "video" | "audio";
   src: string;
   thumbnailSrc?: string;
   mimeType: string;
@@ -38,6 +38,7 @@ declare global {
     __onKromaMediaPermissionResult?: (granted: boolean) => void;
     __onKromaDeviceMedia?: (requestId: string, jsonPayload: string) => void;
     __onKromaAndroidFaces?: (requestId: string, jsonPayload: string) => void;
+    __onKromaAppResumed?: () => void;
     __kromaHandleAndroidBack?: () => boolean;
   }
 }
@@ -119,7 +120,7 @@ if (typeof window !== "undefined") {
   };
 }
 
-export function fetchAndroidDeviceMedia(limit = 200): Promise<AndroidDeviceMediaItem[]> {
+export function fetchAndroidDeviceMedia(limit = 500): Promise<AndroidDeviceMediaItem[]> {
   const bridge = window.KromaAndroidBridge;
   if (!bridge?.listDeviceMediaAsync) {
     return Promise.resolve([]);

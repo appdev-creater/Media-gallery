@@ -101,18 +101,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requiredMediaPermissions(): Array<String> {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(
+        return when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
             )
-        } else {
-            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_AUDIO
+            )
+            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
 
     private fun hasMediaReadPermission(): Boolean {
-        return requiredMediaPermissions().any { perm ->
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            listOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            listOf(
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO
+            )
+        } else {
+            listOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        return perms.any { perm ->
             ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
         }
     }
@@ -288,6 +308,18 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl("https://appassets.androidplatform.net/index.html")
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) {
+            webView.post {
+                webView.evaluateJavascript(
+                    "window.__onKromaAppResumed && window.__onKromaAppResumed();",
+                    null
+                )
+            }
+        }
+    }
+
     override fun onDestroy() {
         filePathCallback?.onReceiveValue(null)
         filePathCallback = null
@@ -372,13 +404,13 @@ class MainActivity : AppCompatActivity() {
             val parts = path.trimStart('/').split('/')
             if (parts.size < 3) return null
             val kind = parts[0] // "thumb" or "file"
-            val mediaKind = parts[1] // "image" or "video"
+            val mediaKind = parts[1] // "image", "video", or "audio"
             val id = parts[2].toLongOrNull() ?: return null
 
-            val baseUri = if (mediaKind == "video") {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            } else {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            val baseUri = when (mediaKind) {
+                "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                else -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
             }
             val itemUri = ContentUris.withAppendedId(baseUri, id)
 
@@ -479,14 +511,14 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun listDeviceMediaAsync(requestId: String, limit: Int) {
             backgroundExecutor.execute {
-                val safeLimit = limit.coerceIn(1, 300)
+                val safeLimit = limit.coerceIn(1, 500)
                 val items = mutableListOf<Pair<Long, JSONObject>>()
 
-                fun queryMediaStore(isVideo: Boolean) {
-                    val uri = if (isVideo) {
-                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                    } else {
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                fun queryMediaStore(kind: String) {
+                    val uri = when (kind) {
+                        "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                        "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                        else -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                     }
                     val projection = mutableListOf(
                         MediaStore.MediaColumns._ID,
@@ -494,82 +526,115 @@ class MainActivity : AppCompatActivity() {
                         MediaStore.MediaColumns.MIME_TYPE,
                         MediaStore.MediaColumns.SIZE,
                         MediaStore.MediaColumns.DATE_MODIFIED,
-                        MediaStore.MediaColumns.WIDTH,
-                        MediaStore.MediaColumns.HEIGHT,
-                        MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+                        MediaStore.MediaColumns.DATE_ADDED
                     )
-                    if (isVideo) {
-                        projection.add(MediaStore.Video.VideoColumns.DURATION)
+                    if (kind != "audio") {
+                        projection.add(MediaStore.MediaColumns.WIDTH)
+                        projection.add(MediaStore.MediaColumns.HEIGHT)
+                        projection.add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                    }
+                    if (kind == "video" || kind == "audio") {
+                        projection.add(MediaStore.Audio.AudioColumns.DURATION)
                     }
 
-                    contentResolver.query(
-                        uri,
-                        projection.toTypedArray(),
-                        null,
-                        null,
-                        "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-                    )?.use { cursor ->
-                        val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                        val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
-                        val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
-                        val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
-                        val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
-                        val wCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH)
-                        val hCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
-                        val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-                        val durCol = if (isVideo) cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) else -1
+                    try {
+                        contentResolver.query(
+                            uri,
+                            projection.toTypedArray(),
+                            null,
+                            null,
+                            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                        )?.use { cursor ->
+                            val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                            if (idCol < 0) return@use
+                            val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                            val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                            val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                            val dateModCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                            val dateAddCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                            val wCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                            val hCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                            val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                            val durCol = cursor.getColumnIndex(MediaStore.Audio.AudioColumns.DURATION)
 
-                        var count = 0
-                        while (cursor.moveToNext() && count < safeLimit) {
-                            val id = cursor.getLong(idCol)
-                            val name = cursor.getString(nameCol) ?: "media_$id"
-                            val mime = cursor.getString(mimeCol)
-                                ?: if (isVideo) "video/mp4" else "image/jpeg"
-                            val size = cursor.getLong(sizeCol)
-                            val dateSec = cursor.getLong(dateCol)
-                            val width = cursor.getInt(wCol).let { if (it > 0) it else 1080 }
-                            val height = cursor.getInt(hCol).let { if (it > 0) it else 1440 }
-                            val bucket = cursor.getString(bucketCol) ?: "Phone Gallery"
-                            val durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
-                            val mediaKind = if (isVideo) "video" else "photo"
-                            val pathKind = if (isVideo) "video" else "image"
+                            var count = 0
+                            while (cursor.moveToNext() && count < safeLimit) {
+                                try {
+                                    val id = cursor.getLong(idCol)
+                                    val name = if (nameCol >= 0) cursor.getString(nameCol) else null
+                                    val safeName = name?.takeIf { it.isNotBlank() } ?: "media_$id"
+                                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                                    val defaultMime = when (kind) {
+                                        "video" -> "video/mp4"
+                                        "audio" -> "audio/mpeg"
+                                        else -> "image/jpeg"
+                                    }
+                                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                                    val dateMod = if (dateModCol >= 0) cursor.getLong(dateModCol) else 0L
+                                    val dateAdd = if (dateAddCol >= 0) cursor.getLong(dateAddCol) else 0L
+                                    val dateSec = when {
+                                        dateMod > 0L -> dateMod
+                                        dateAdd > 0L -> dateAdd
+                                        else -> System.currentTimeMillis() / 1000L
+                                    }
+                                    val width = if (wCol >= 0) cursor.getInt(wCol).let { if (it > 0) it else 1080 } else 1000
+                                    val height = if (hCol >= 0) cursor.getInt(hCol).let { if (it > 0) it else 1440 } else 1000
+                                    val bucket = if (bucketCol >= 0) {
+                                        cursor.getString(bucketCol)?.takeIf { it.isNotBlank() }
+                                    } else {
+                                        null
+                                    } ?: if (kind == "audio") "Audio" else "Phone Gallery"
+                                    val durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                                    val defaultExt = when (kind) {
+                                        "video" -> "mp4"
+                                        "audio" -> "mp3"
+                                        else -> "jpg"
+                                    }
 
-                            val obj = JSONObject().apply {
-                                put("id", "device_${pathKind}_$id")
-                                put("title", name.substringBeforeLast('.').ifBlank { name })
-                                put("type", mediaKind)
-                                put("src", "https://appassets.androidplatform.net/device-media/file/$pathKind/$id")
-                                put("thumbnailSrc", "https://appassets.androidplatform.net/device-media/thumb/$pathKind/$id")
-                                put("mimeType", mime)
-                                put("fileExtension", name.substringAfterLast('.', if (isVideo) "mp4" else "jpg").lowercase())
-                                put("width", width)
-                                put("height", height)
-                                if (isVideo && durationMs > 0) {
-                                    put("durationSec", max(1, (durationMs / 1000L).toInt()))
+                                    val mediaType = if (kind == "image") "photo" else kind
+                                    val obj = JSONObject().apply {
+                                        put("id", "device_${kind}_$id")
+                                        put("title", safeName.substringBeforeLast('.').ifBlank { safeName })
+                                        put("type", mediaType)
+                                        put("src", "https://appassets.androidplatform.net/device-media/file/$kind/$id")
+                                        if (kind != "audio") {
+                                            put("thumbnailSrc", "https://appassets.androidplatform.net/device-media/thumb/$kind/$id")
+                                        }
+                                        put("mimeType", mime ?: defaultMime)
+                                        put("fileExtension", safeName.substringAfterLast('.', defaultExt).lowercase())
+                                        put("width", width)
+                                        put("height", height)
+                                        if ((kind == "video" || kind == "audio") && durationMs > 0) {
+                                            put("durationSec", max(1, (durationMs / 1000L).toInt()))
+                                        }
+                                        put("sizeBytes", max(0L, size))
+                                        put("bucketName", bucket)
+                                        put("createdAt", dateSec * 1000L)
+                                    }
+                                    items.add(dateSec to obj)
+                                    count++
+                                } catch (_: Exception) {
+                                    // Skip malformed MediaStore row without aborting whole gallery
                                 }
-                                put("sizeBytes", max(0L, size))
-                                put("bucketName", bucket)
-                                put("createdAt", dateSec * 1000L)
                             }
-                            items.add(dateSec to obj)
-                            count++
                         }
+                    } catch (_: Exception) {
+                        // Skip inaccessible store
                     }
                 }
 
-                try {
-                    if (hasMediaReadPermission()) {
-                        queryMediaStore(false)
-                        queryMediaStore(true)
-                    }
-                } catch (_: Exception) {
-                    // Return whatever could be queried
+                if (hasMediaReadPermission()) {
+                    queryMediaStore("image")
+                    queryMediaStore("video")
+                    queryMediaStore("audio")
                 }
 
                 val sorted = items.sortedByDescending { it.first }.take(safeLimit)
                 val jsonArray = JSONArray()
                 sorted.forEach { jsonArray.put(it.second) }
                 val payload = jsonArray.toString()
+                    .replace("\u2028", "\\u2028")
+                    .replace("\u2029", "\\u2029")
 
                 webView.post {
                     webView.evaluateJavascript(

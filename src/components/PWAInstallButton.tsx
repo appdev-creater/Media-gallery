@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Download, Smartphone, X } from "lucide-react";
 import { usePWAInstall } from "../hooks/usePWAInstall";
+import { isAndroidNativeApp } from "../lib/androidBridge";
 
 interface PWAInstallButtonProps {
   compact?: boolean;
@@ -12,7 +13,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
 
-  if (isInstalled) {
+  if (isAndroidNativeApp() || isInstalled) {
     return null;
   }
 

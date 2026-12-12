@@ -216,6 +216,7 @@ function collectWorkspaceFiles(): WorkspaceFileEntry[] {
       if (entry.isDirectory()) {
         if (EXCLUDED_DIRS.has(entry.name)) continue;
         if (relPath === "android/app/src/main/assets") continue;
+        if (relPath === "public/assets/aistudio") continue;
         walk(resolved, relPath);
       } else if (entry.isFile()) {
         if (entry.name === ".DS_Store" || entry.name.endsWith(".log")) continue;
@@ -1151,7 +1152,7 @@ export function mountGitHubRoutes(app: express.Application): void {
     }
   );
 
-  // One-click delete ALL old workflow files (keeps local workspace workflows by default or deletes selected)
+  // One-click delete ALL old workflow files, old Actions artifacts, and old completed runs (keeps active/running runs)
   app.post(
     "/api/github/repos/:owner/:repo/delete-old-workflows",
     requireGitHubAuth,
@@ -1159,14 +1160,24 @@ export function mountGitHubRoutes(app: express.Application): void {
       try {
         const safeOwner = validateSlug(req.params.owner, "owner");
         const safeRepo = validateSlug(req.params.repo, "repo");
-        const { branch, keepPaths } = req.body as {
+        const {
+          branch,
+          keepPaths,
+          deleteOldArtifacts = true,
+          deleteOldRuns = true,
+        } = req.body as {
           branch?: string;
           keepPaths?: string[];
+          deleteOldArtifacts?: boolean;
+          deleteOldRuns?: boolean;
         };
         const safeBranch = validateBranch(branch || "main");
         const keepSet = new Set(Array.isArray(keepPaths) ? keepPaths : []);
         const accessToken = req.ghSession!.accessToken;
+        const warnings: string[] = [];
 
+        // 1. Delete unmatched workflow files from .github/workflows
+        const deletedPaths: string[] = [];
         const contentsResp = await ghFetch(
           accessToken,
           `/repos/${safeOwner}/${safeRepo}/contents/.github/workflows?ref=${encodeURIComponent(
@@ -1174,57 +1185,134 @@ export function mountGitHubRoutes(app: express.Application): void {
           )}`
         );
 
-        if (contentsResp.status === 404) {
-          res.json({ ok: true, deletedPaths: [] });
-          return;
-        }
-        if (!contentsResp.ok) {
-          res.status(contentsResp.status).json({ error: await readGitHubError(contentsResp) });
-          return;
-        }
-
-        const items = (await contentsResp.json()) as Array<{
-          path: string;
-          sha: string;
-          type: string;
-        }>;
-
-        const toDelete = Array.isArray(items)
-          ? items.filter((i) => i.type === "file" && !keepSet.has(i.path))
-          : [];
-
-        const deletedPaths: string[] = [];
-        for (const item of toDelete) {
-          const delResp = await ghFetch(
-            accessToken,
-            `/repos/${safeOwner}/${safeRepo}/contents/${item.path}`,
-            {
-              method: "DELETE",
-              body: JSON.stringify({
-                message: `Delete old workflow ${item.path} from AI Studio`,
-                sha: item.sha,
-                branch: safeBranch,
-              }),
-            }
-          );
-          if (!delResp.ok) {
-            throw new Error(
-              `Failed deleting ${item.path}: ${await readGitHubError(delResp)}`
-            );
+        if (contentsResp.status !== 404) {
+          if (!contentsResp.ok) {
+            res.status(contentsResp.status).json({ error: await readGitHubError(contentsResp) });
+            return;
           }
-          deletedPaths.push(item.path);
+
+          const items = (await contentsResp.json()) as Array<{
+            path: string;
+            sha: string;
+            type: string;
+          }>;
+
+          const toDelete = Array.isArray(items)
+            ? items.filter((i) => i.type === "file" && !keepSet.has(i.path))
+            : [];
+
+          for (const item of toDelete) {
+            const delResp = await ghFetch(
+              accessToken,
+              `/repos/${safeOwner}/${safeRepo}/contents/${item.path}`,
+              {
+                method: "DELETE",
+                body: JSON.stringify({
+                  message: `Delete old workflow ${item.path} from AI Studio`,
+                  sha: item.sha,
+                  branch: safeBranch,
+                }),
+              }
+            );
+            if (!delResp.ok && delResp.status !== 404) {
+              throw new Error(
+                `Failed deleting ${item.path}: ${await readGitHubError(delResp)}`
+              );
+            }
+            deletedPaths.push(item.path);
+          }
         }
 
-        res.json({ ok: true, deletedPaths });
+        // 2. Delete all old Actions artifacts (APK / Bundle / Web dist zips)
+        let deletedArtifactsCount = 0;
+        if (deleteOldArtifacts) {
+          for (let round = 0; round < 5; round++) {
+            const artResp = await ghFetch(
+              accessToken,
+              `/repos/${safeOwner}/${safeRepo}/actions/artifacts?per_page=100`
+            );
+            if (!artResp.ok) {
+              if (artResp.status !== 404) {
+                warnings.push(`Could not list artifacts: ${await readGitHubError(artResp)}`);
+              }
+              break;
+            }
+            const artData = (await artResp.json()) as {
+              artifacts?: Array<{ id: number }>;
+            };
+            const artifacts = artData.artifacts || [];
+            if (artifacts.length === 0) break;
+
+            const results = await runInBatches(artifacts, 6, async (art) => {
+              const delArtResp = await ghFetch(
+                accessToken,
+                `/repos/${safeOwner}/${safeRepo}/actions/artifacts/${art.id}`,
+                { method: "DELETE" }
+              );
+              return delArtResp.ok || delArtResp.status === 204 || delArtResp.status === 404;
+            });
+            const removedInRound = results.filter(Boolean).length;
+            deletedArtifactsCount += removedInRound;
+            if (removedInRound === 0 || artifacts.length < 100) break;
+          }
+        }
+
+        // 3. Delete old completed workflow runs (always keep currently running / queued runs)
+        let deletedRunsCount = 0;
+        if (deleteOldRuns) {
+          const seenRunIds = new Set<number>();
+          for (let round = 0; round < 5; round++) {
+            const runsResp = await ghFetch(
+              accessToken,
+              `/repos/${safeOwner}/${safeRepo}/actions/runs?per_page=100`
+            );
+            if (!runsResp.ok) {
+              if (runsResp.status !== 404) {
+                warnings.push(`Could not list workflow runs: ${await readGitHubError(runsResp)}`);
+              }
+              break;
+            }
+            const runsData = (await runsResp.json()) as {
+              workflow_runs?: Array<{ id: number; status: string }>;
+            };
+            const allRuns = runsData.workflow_runs || [];
+            const completedRuns = allRuns.filter(
+              (r) => r.status === "completed" && !seenRunIds.has(r.id)
+            );
+            if (completedRuns.length === 0) break;
+
+            for (const r of completedRuns) seenRunIds.add(r.id);
+
+            const results = await runInBatches(completedRuns, 6, async (r) => {
+              const delRunResp = await ghFetch(
+                accessToken,
+                `/repos/${safeOwner}/${safeRepo}/actions/runs/${r.id}`,
+                { method: "DELETE" }
+              );
+              return delRunResp.ok || delRunResp.status === 204 || delRunResp.status === 404;
+            });
+            const removedInRound = results.filter(Boolean).length;
+            deletedRunsCount += removedInRound;
+            if (removedInRound === 0 || allRuns.length < 100) break;
+          }
+        }
+
+        res.json({
+          ok: true,
+          deletedPaths,
+          deletedArtifactsCount,
+          deletedRunsCount,
+          warnings,
+        });
       } catch (err: unknown) {
         res.status(400).json({
-          error: err instanceof Error ? err.message : "Failed deleting old workflows",
+          error: err instanceof Error ? err.message : "Failed deleting old workflows and artifacts",
         });
       }
     }
   );
 
-  // One-click run workflow (workflow_dispatch) with brief indexing retry right after push
+  // One-click run workflow (workflow_dispatch) with auto-enable & indexing retry right after push
   app.post(
     "/api/github/repos/:owner/:repo/workflows/:workflowId/dispatch",
     requireGitHubAuth,
@@ -1239,16 +1327,35 @@ export function mountGitHubRoutes(app: express.Application): void {
         }
         const safeBranch = validateBranch((req.body as { branch?: string })?.branch || "main");
         const accessToken = req.ghSession!.accessToken;
+        const wfPathParam = encodeURIComponent(rawWfId);
+
+        // If workflow exists and is currently disabled on GitHub, re-enable it automatically
+        try {
+          const wfMetaResp = await ghFetch(
+            accessToken,
+            `/repos/${safeOwner}/${safeRepo}/actions/workflows/${wfPathParam}`
+          );
+          if (wfMetaResp.ok) {
+            const wfMeta = (await wfMetaResp.json()) as { state?: string };
+            if (wfMeta.state && wfMeta.state.startsWith("disabled")) {
+              await ghFetch(
+                accessToken,
+                `/repos/${safeOwner}/${safeRepo}/actions/workflows/${wfPathParam}/enable`,
+                { method: "PUT" }
+              );
+            }
+          }
+        } catch {
+          // Proceed to dispatch
+        }
 
         let lastStatus = 500;
         let lastError = "Failed to trigger workflow";
 
-        for (let attempt = 0; attempt < 6; attempt++) {
+        for (let attempt = 0; attempt < 8; attempt++) {
           const resp = await ghFetch(
             accessToken,
-            `/repos/${safeOwner}/${safeRepo}/actions/workflows/${encodeURIComponent(
-              rawWfId
-            )}/dispatches`,
+            `/repos/${safeOwner}/${safeRepo}/actions/workflows/${wfPathParam}/dispatches`,
             {
               method: "POST",
               body: JSON.stringify({ ref: safeBranch }),
@@ -1260,11 +1367,56 @@ export function mountGitHubRoutes(app: express.Application): void {
           }
           lastStatus = resp.status;
           lastError = await readGitHubError(resp);
-          if (resp.status === 404 && attempt < 5) {
+
+          if (resp.status === 422) {
+            // Try enabling in case GitHub flagged it disabled or still indexing new trigger
+            await ghFetch(
+              accessToken,
+              `/repos/${safeOwner}/${safeRepo}/actions/workflows/${wfPathParam}/enable`,
+              { method: "PUT" }
+            ).catch(() => {});
+          }
+
+          if ((resp.status === 404 || resp.status === 422) && attempt < 7) {
             await new Promise((r) => setTimeout(r, 1500));
             continue;
           }
           break;
+        }
+
+        // If dispatch still rejected (e.g. indexing delay), check if push already started an active run
+        try {
+          const runsResp = await ghFetch(
+            accessToken,
+            `/repos/${safeOwner}/${safeRepo}/actions/runs?branch=${encodeURIComponent(
+              safeBranch
+            )}&per_page=10`
+          );
+          if (runsResp.ok) {
+            const runsData = (await runsResp.json()) as {
+              workflow_runs?: Array<{
+                id: number;
+                path?: string;
+                status: string;
+              }>;
+            };
+            const matchingActive = (runsData.workflow_runs || []).find(
+              (r) =>
+                r.status !== "completed" &&
+                (r.path?.endsWith(`/${rawWfId}`) || rawWfId === "android-debug.yml")
+            );
+            if (matchingActive) {
+              res.json({
+                ok: true,
+                workflowId: rawWfId,
+                branch: safeBranch,
+                alreadyRunning: true,
+              });
+              return;
+            }
+          }
+        } catch {
+          // Return original dispatch error below
         }
 
         res.status(lastStatus).json({ error: lastError });

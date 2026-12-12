@@ -5,6 +5,7 @@ import {
   MediaItem,
 } from "../types/gallery";
 import { generateFeatheredFaceCutout } from "./faceCutout";
+import { isAndroidNativeApp } from "./androidBridge";
 
 const DB_NAME = "kroma_gallery_offline_db";
 const DB_VERSION = 2;
@@ -268,7 +269,57 @@ export async function initializeAndLoadGallery(): Promise<{
     { x: 452, y: 355 }, { x: 466, y: 312 },
   ];
 
-  if (!seeded) {
+  const isNativeAndroid = isAndroidNativeApp();
+
+  if (isNativeAndroid) {
+    const androidCleaned = await getMeta<boolean>("android_clean_v1");
+    if (!seeded) {
+      await setMeta("seeded_v1", true);
+      await setMeta("seeded_v2", true);
+      await setMeta("seeded_v3", true);
+      await setMeta("seeded_v4", true);
+      await setMeta("seeded_v5", true);
+      await setMeta("android_clean_v1", true);
+    } else if (!androidCleaned) {
+      const demoMediaIds = [
+        "media_maya_front",
+        "media_maya_34",
+        "media_liam_front",
+        "media_liam_profile",
+        "media_alpine_ridge",
+        "media_kyoto_rain",
+        "media_video_alpine",
+      ];
+      const demoAngleIds = [
+        "angle_maya_front",
+        "angle_maya_34",
+        "angle_liam_front",
+        "angle_liam_profile",
+      ];
+      const demoProfileIds = ["profile_maya_lin", "profile_liam_vance"];
+      const demoFolderIds = [
+        "folder_portraits",
+        "folder_travel",
+        "folder_reels",
+        "folder_exports",
+      ];
+
+      await Promise.all([
+        ...demoMediaIds.map((id) => deleteFromStore(STORE_MEDIA, id)),
+        ...demoAngleIds.map((id) => deleteFromStore(STORE_ANGLES, id)),
+        ...demoProfileIds.map((id) => deleteFromStore(STORE_PROFILES, id)),
+      ]);
+
+      const remainingMedia = await getAllFromStore<MediaItem>(STORE_MEDIA);
+      const usedFolderIds = new Set(remainingMedia.map((m) => m.folderId));
+      for (const fid of demoFolderIds) {
+        if (!usedFolderIds.has(fid)) {
+          await deleteFromStore(STORE_FOLDERS, fid);
+        }
+      }
+      await setMeta("android_clean_v1", true);
+    }
+  } else if (!seeded) {
     const now = Date.now();
     const initialFolders: GalleryFolder[] = [
       { id: "folder_portraits", name: "Portraits", description: "Studio and natural light portraits", createdAt: now - 500000 },

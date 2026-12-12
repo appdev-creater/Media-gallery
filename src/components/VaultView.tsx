@@ -24,6 +24,7 @@ import {
 } from "../lib/offlineDb";
 import { MediaThumb } from "./MediaThumb";
 import { PWAInstallButton } from "./PWAInstallButton";
+import { isAndroidNativeApp } from "../lib/androidBridge";
 
 interface VaultViewProps {
   vaultedItems: MediaItem[];
@@ -60,6 +61,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const [confirmPinInput, setConfirmPinInput] = useState("");
   const [setupStep, setSetupStep] = useState<"enter" | "confirm">("enter");
   const [error, setError] = useState<string | null>(null);
+  const isNativeAndroid = isAndroidNativeApp();
 
   const selectedItems = vaultedItems.filter((item) => selectedIds.includes(item.id));
   const toggleSelect = (id: string) => {
@@ -198,17 +200,19 @@ export const VaultView: React.FC<VaultViewProps> = ({
           </div>
         </div>
 
-        <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-          <PWAInstallButton />
-          <button
-            type="button"
-            onClick={onOpenAndroidExport}
-            className="flex min-h-[44px] items-center gap-2 rounded-xl border border-black/10 bg-white px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111216] dark:text-zinc-300 dark:hover:bg-white/10"
-          >
-            <Smartphone className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
-            <span>Export Android 7.0+ (API 24) Kotlin Source</span>
-          </button>
-        </div>
+        {!isNativeAndroid && (
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <PWAInstallButton />
+            <button
+              type="button"
+              onClick={onOpenAndroidExport}
+              className="flex min-h-[44px] items-center gap-2 rounded-xl border border-black/10 bg-white px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111216] dark:text-zinc-300 dark:hover:bg-white/10"
+            >
+              <Smartphone className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
+              <span>Export Android 7.0+ (API 24) Kotlin Source</span>
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -281,14 +285,16 @@ export const VaultView: React.FC<VaultViewProps> = ({
 
           <PWAInstallButton />
 
-          <button
-            type="button"
-            onClick={onOpenAndroidExport}
-            className="flex min-h-[44px] items-center gap-2 rounded-xl border border-black/10 bg-white px-4 text-xs font-medium text-zinc-900 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111216] dark:text-white dark:hover:bg-white/10 whitespace-nowrap"
-          >
-            <Smartphone className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
-            <span>Android 7+ Kotlin Export</span>
-          </button>
+          {!isNativeAndroid && (
+            <button
+              type="button"
+              onClick={onOpenAndroidExport}
+              className="flex min-h-[44px] items-center gap-2 rounded-xl border border-black/10 bg-white px-4 text-xs font-medium text-zinc-900 hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111216] dark:text-white dark:hover:bg-white/10 whitespace-nowrap"
+            >
+              <Smartphone className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
+              <span>Android 7+ Kotlin Export</span>
+            </button>
+          )}
 
           <button
             type="button"
