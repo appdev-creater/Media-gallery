@@ -33,6 +33,9 @@ import { FaceProfile, GalleryFolder, MediaItem } from "../types/gallery";
 import { buildCssFilterString } from "../lib/imageProcessor";
 import { formatDuration } from "../lib/mediaFileSupport";
 import { buildMediaSummaryText, downloadMediaItems } from "../lib/mediaActions";
+import { MobileBottomSheet, MobileMenuPageView } from "./MobileBottomSheet";
+import { pushBackHandler } from "../lib/backRegistry";
+import { MediaThumb } from "./MediaThumb";
 
 interface MediaViewerModalProps {
   item: MediaItem;
@@ -80,6 +83,8 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [swipeDx, setSwipeDx] = useState(0);
+  const [swipeDy, setSwipeDy] = useState(0);
+  const [isGestureActive, setIsGestureActive] = useState(false);
   const [immersive, setImmersive] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [showMoveMenu, setShowMoveMenu] = useState(false);
@@ -99,10 +104,18 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   ).toUpperCase();
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const activeFilmThumbRef = useRef<HTMLButtonElement>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartScaleRef = useRef<number>(1);
-  const dragStartRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
+  const dragStartRef = useRef<{
+    x: number;
+    y: number;
+    ox: number;
+    oy: number;
+    time: number;
+  } | null>(null);
+  const gestureLockRef = useRef<"x" | "y" | null>(null);
   const movedDuringPointerRef = useRef<boolean>(false);
   const lastTapRef = useRef<number>(0);
   const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -110,11 +123,48 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const currentIndex = items.findIndex((i) => i.id === item.id);
   const hasPrev = currentIndex > 0;
   const hasNext = currentIndex >= 0 && currentIndex < items.length - 1;
+  const prevItem = hasPrev ? items[currentIndex - 1] : null;
+  const nextItem = hasNext ? items[currentIndex + 1] : null;
+
+  const clampOffset = useCallback((ox: number, oy: number, targetScale: number) => {
+    if (targetScale <= 1.02) return { x: 0, y: 0 };
+    const rect = stageRef.current?.getBoundingClientRect();
+    const maxX = rect ? ((targetScale - 1) * rect.width) / 2 : 500;
+    const maxY = rect ? ((targetScale - 1) * rect.height) / 2 : 500;
+    return {
+      x: Math.max(-maxX, Math.min(maxX, ox)),
+      y: Math.max(-maxY, Math.min(maxY, oy)),
+    };
+  }, []);
+
+  const zoomAtPoint = useCallback(
+    (nextScale: number, clientX: number, clientY: number) => {
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (!rect || nextScale <= 1.02) {
+        setScale(1);
+        setOffset({ x: 0, y: 0 });
+        return;
+      }
+      const dxFromCenter = clientX - (rect.left + rect.width / 2);
+      const dyFromCenter = clientY - (rect.top + rect.height / 2);
+      const nextOffset = clampOffset(
+        -dxFromCenter * (nextScale - 1) * 0.65,
+        -dyFromCenter * (nextScale - 1) * 0.65,
+        nextScale
+      );
+      setScale(nextScale);
+      setOffset(nextOffset);
+    },
+    [clampOffset]
+  );
 
   const resetZoom = useCallback(() => {
     setScale(1);
     setOffset({ x: 0, y: 0 });
     setSwipeDx(0);
+    setSwipeDy(0);
+    setIsGestureActive(false);
+    gestureLockRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -124,7 +174,35 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     setVideoError(false);
     setEditingTitle(false);
     setTitleDraft(item.title);
+    activeFilmThumbRef.current?.scrollIntoView({
+      inline: "center",
+      block: "nearest",
+      behavior: "smooth",
+    });
   }, [item.id, item.title, resetZoom]);
+
+  useEffect(() => {
+    return pushBackHandler(() => {
+      if (showMoveMenu) {
+        setShowMoveMenu(false);
+        return true;
+      }
+      if (showMoreSheet) {
+        setShowMoreSheet(false);
+        return true;
+      }
+      if (showInfo) {
+        setShowInfo(false);
+        return true;
+      }
+      if (scale > 1.05) {
+        resetZoom();
+        return true;
+      }
+      onClose();
+      return true;
+    });
+  }, [onClose, resetZoom, scale, showInfo, showMoreSheet, showMoveMenu]);
 
   useEffect(() => {
     return () => {
@@ -145,13 +223,14 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         setScale((s) => {
           const next = Math.max(1, +(s - 0.5).toFixed(2));
           if (next === 1) setOffset({ x: 0, y: 0 });
+          else setOffset((prev) => clampOffset(prev.x, prev.y, next));
           return next;
         });
       }
     };
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [currentIndex, hasNext, hasPrev, items, onClose, onSelectItem, showInfo]);
+  }, [clampOffset, currentIndex, hasNext, hasPrev, items, onClose, onSelectItem, showInfo]);
 
   const handleWheel = (e: React.WheelEvent) => {
     if (!isPreviewablePhoto) return;
@@ -174,11 +253,14 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     movedDuringPointerRef.current = false;
 
     if (pointersRef.current.size === 1) {
+      gestureLockRef.current = null;
+      setIsGestureActive(true);
       dragStartRef.current = {
         x: e.clientX,
         y: e.clientY,
         ox: offset.x,
         oy: offset.y,
+        time: Date.now(),
       };
     } else if (pointersRef.current.size === 2 && isPreviewablePhoto) {
       if (singleTapTimerRef.current) {
@@ -189,7 +271,9 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       pinchStartDistRef.current = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       pinchStartScaleRef.current = scale;
       dragStartRef.current = null;
+      gestureLockRef.current = null;
       setSwipeDx(0);
+      setSwipeDy(0);
     }
   };
 
@@ -204,7 +288,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
       const ratio = dist / Math.max(10, pinchStartDistRef.current);
       const nextScale = Math.min(5, Math.max(1, +(pinchStartScaleRef.current * ratio).toFixed(2)));
       setScale(nextScale);
-      if (nextScale <= 1.02) setOffset({ x: 0, y: 0 });
+      setOffset((prev) => clampOffset(prev.x, prev.y, nextScale));
       return;
     }
 
@@ -215,12 +299,26 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         movedDuringPointerRef.current = true;
       }
       if (scale > 1.02) {
-        setOffset({
-          x: dragStartRef.current.ox + dx,
-          y: dragStartRef.current.oy + dy,
-        });
-      } else if (Math.abs(dx) > Math.abs(dy) * 1.1) {
-        setSwipeDx(dx);
+        setOffset(
+          clampOffset(
+            dragStartRef.current.ox + dx,
+            dragStartRef.current.oy + dy,
+            scale
+          )
+        );
+      } else {
+        if (!gestureLockRef.current && Math.hypot(dx, dy) > 10) {
+          gestureLockRef.current =
+            Math.abs(dx) >= Math.abs(dy) * 1.1 ? "x" : "y";
+        }
+        if (gestureLockRef.current === "x") {
+          const noNeighbor = (dx > 0 && !hasPrev) || (dx < 0 && !hasNext);
+          setSwipeDx(noNeighbor ? dx * 0.28 : dx);
+          setSwipeDy(0);
+        } else if (gestureLockRef.current === "y") {
+          setSwipeDx(0);
+          setSwipeDy(dy > 0 ? dy : dy * 0.45);
+        }
       }
     }
   };
@@ -228,6 +326,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const handlePointerUp = (e: React.PointerEvent) => {
     const startDrag = dragStartRef.current;
     const wasMoved = movedDuringPointerRef.current;
+    const lock = gestureLockRef.current;
     pointersRef.current.delete(e.pointerId);
 
     if (pointersRef.current.size < 2) {
@@ -235,25 +334,54 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     }
 
     if (pointersRef.current.size === 0) {
-      // Check horizontal swipe navigation when unzoomed
+      setIsGestureActive(false);
+      gestureLockRef.current = null;
+
       if (scale <= 1.02 && startDrag) {
         const dx = e.clientX - startDrag.x;
         const dy = e.clientY - startDrag.y;
-        if (Math.abs(dx) > 58 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-          setSwipeDx(0);
-          if (dx > 0 && hasPrev) {
+        const elapsed = Math.max(1, Date.now() - startDrag.time);
+        const vx = dx / elapsed;
+        const vy = dy / elapsed;
+
+        if (lock === "x") {
+          if ((dx > 55 || (dx > 22 && vx > 0.38)) && hasPrev) {
+            setSwipeDx(0);
+            setSwipeDy(0);
             onSelectItem(items[currentIndex - 1]);
-          } else if (dx < 0 && hasNext) {
-            onSelectItem(items[currentIndex + 1]);
+            dragStartRef.current = null;
+            return;
           }
-          dragStartRef.current = null;
-          return;
+          if ((dx < -55 || (dx < -22 && vx < -0.38)) && hasNext) {
+            setSwipeDx(0);
+            setSwipeDy(0);
+            onSelectItem(items[currentIndex + 1]);
+            dragStartRef.current = null;
+            return;
+          }
+        } else if (lock === "y") {
+          if (dy > 95 || (dy > 44 && vy > 0.45)) {
+            setSwipeDx(0);
+            setSwipeDy(0);
+            dragStartRef.current = null;
+            onClose();
+            return;
+          }
+          if (dy < -70) {
+            setSwipeDx(0);
+            setSwipeDy(0);
+            dragStartRef.current = null;
+            setShowInfo(true);
+            return;
+          }
         }
       }
+
       setSwipeDx(0);
+      setSwipeDy(0);
       dragStartRef.current = null;
 
-      // Single-tap vs Double-tap detection
+      // Single-tap vs Double-tap focal zoom
       if (!wasMoved) {
         if (isPreviewablePhoto) {
           const now = Date.now();
@@ -266,7 +394,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
             if (scale > 1.2) {
               resetZoom();
             } else {
-              setScale(2.5);
+              zoomAtPoint(2.5, e.clientX, e.clientY);
             }
           } else {
             lastTapRef.current = now;
@@ -583,9 +711,51 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     </>
   );
 
+  const dismissScale = swipeDy > 0 ? Math.max(0.84, 1 - swipeDy / 720) : 1;
+  const dismissBackdropOpacity = swipeDy > 0 ? Math.max(0.22, 1 - swipeDy / 340) : 1;
+
+  const renderAdjacentSlide = (target: MediaItem, position: "prev" | "next") => {
+    const baseOffset = position === "prev" ? "-100%" : "100%";
+    const canImg = target.type === "photo" && target.isPreviewable !== false;
+    return (
+      <div
+        key={`adj-${target.id}`}
+        style={{
+          transform: `translate3d(calc(${baseOffset} + ${swipeDx}px), 0, 0)`,
+        }}
+        className={`pointer-events-none absolute inset-0 flex items-center justify-center ${
+          isGestureActive ? "" : "transition-transform duration-200 ease-out"
+        }`}
+      >
+        {canImg ? (
+          <img
+            src={target.src}
+            alt={target.title}
+            draggable={false}
+            style={{ filter: buildCssFilterString(target.edits) }}
+            className="max-h-screen max-w-screen object-contain"
+          />
+        ) : target.thumbnailSrc ? (
+          <img
+            src={target.thumbnailSrc}
+            alt={target.title}
+            draggable={false}
+            className="max-h-[75vh] max-w-[90vw] rounded-xl object-contain"
+          />
+        ) : (
+          <div className="rounded-3xl border border-white/15 bg-[#101218] p-8 text-center">
+            <p className="text-sm font-semibold text-white">{target.title}</p>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-black text-[#F3F4F6]"
+      data-no-tab-swipe="true"
+      className="fixed inset-0 z-50 flex flex-col text-[#F3F4F6]"
+      style={{ backgroundColor: `rgba(0, 0, 0, ${dismissBackdropOpacity})` }}
       role="dialog"
       aria-modal="true"
       aria-label={item.title}
@@ -717,9 +887,17 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
               : "touch-pan-y"
           }`}
         >
+          {swipeDx > 4 && prevItem && renderAdjacentSlide(prevItem, "prev")}
+          {swipeDx < -4 && nextItem && renderAdjacentSlide(nextItem, "next")}
+
           {item.type === "video" ? (
             videoError ? (
-              <div className="mx-4 flex max-w-md flex-col items-center rounded-3xl border border-white/15 bg-[#101218] p-8 text-center shadow-2xl">
+              <div
+                className={`mx-4 flex max-w-md flex-col items-center rounded-3xl border border-white/15 bg-[#101218] p-8 text-center shadow-2xl ${
+                  isGestureActive ? "" : "transition-transform duration-200 ease-out"
+                }`}
+                style={{ transform: `translate3d(${swipeDx}px, ${swipeDy}px, 0) scale(${dismissScale})` }}
+              >
                 <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-[#2563EB]/15 text-[#60A5FA]">
                   <Film className="h-8 w-8" />
                 </div>
@@ -747,13 +925,18 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                 loop
                 playsInline
                 onError={() => setVideoError(true)}
-                className="max-h-[84vh] max-w-[96vw] rounded-lg bg-black shadow-2xl"
+                style={{ transform: `translate3d(${swipeDx}px, ${swipeDy}px, 0) scale(${dismissScale})` }}
+                className={`max-h-[84vh] max-w-[96vw] rounded-lg bg-black shadow-2xl ${
+                  isGestureActive ? "" : "transition-transform duration-200 ease-out"
+                }`}
               />
             )
           ) : item.type === "audio" ? (
             <div
-              className="mx-4 flex w-full max-w-md flex-col items-center rounded-3xl border border-white/15 bg-gradient-to-b from-[#131826] to-[#0B0C10] p-8 text-center shadow-2xl"
-              style={{ transform: `translate3d(${swipeDx}px, 0, 0)` }}
+              className={`mx-4 flex w-full max-w-md flex-col items-center rounded-3xl border border-white/15 bg-gradient-to-b from-[#131826] to-[#0B0C10] p-8 text-center shadow-2xl ${
+                isGestureActive ? "" : "transition-transform duration-200 ease-out"
+              }`}
+              style={{ transform: `translate3d(${swipeDx}px, ${swipeDy}px, 0) scale(${dismissScale})` }}
             >
               <div className="flex h-24 w-24 items-center justify-center rounded-3xl border border-white/10 bg-[#2563EB]/15 text-[#60A5FA]">
                 <Music className="h-11 w-11" />
@@ -770,8 +953,10 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
             </div>
           ) : !isPreviewablePhoto ? (
             <div
-              className="mx-4 flex max-w-md flex-col items-center rounded-3xl border border-white/15 bg-[#101218] p-8 text-center shadow-2xl"
-              style={{ transform: `translate3d(${swipeDx}px, 0, 0)` }}
+              className={`mx-4 flex max-w-md flex-col items-center rounded-3xl border border-white/15 bg-[#101218] p-8 text-center shadow-2xl ${
+                isGestureActive ? "" : "transition-transform duration-200 ease-out"
+              }`}
+              style={{ transform: `translate3d(${swipeDx}px, ${swipeDy}px, 0) scale(${dismissScale})` }}
             >
               <div className="flex h-20 w-20 items-center justify-center rounded-2xl border border-white/10 bg-white/5 text-zinc-200">
                 {item.type === "photo" ? (
@@ -800,9 +985,13 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
             </div>
           ) : (
             <div
-              className="relative flex items-center justify-center transition-transform duration-75 ease-out"
+              className={`relative flex items-center justify-center ${
+                isGestureActive ? "" : "transition-transform duration-200 ease-out"
+              }`}
               style={{
-                transform: `translate3d(${offset.x + swipeDx}px, ${offset.y}px, 0) scale(${scale})`,
+                transform: `translate3d(${offset.x + swipeDx}px, ${offset.y + swipeDy}px, 0) scale(${
+                  scale > 1.02 ? scale : dismissScale
+                })`,
               }}
             >
               <img
@@ -877,145 +1066,170 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         )}
       </div>
 
-      {/* Mobile Bottom Sheet for Details & Tappable Faces */}
-      {showInfo && (
-        <div className="fixed inset-0 z-40 flex items-end bg-black/55 md:hidden" onClick={() => setShowInfo(false)}>
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[75vh] w-full overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#0F1014] px-5 pb-8 pt-3 shadow-2xl"
-          >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25" />
-            {infoContent}
-          </div>
-        </div>
-      )}
+      {/* Mobile Swipeable Bottom Sheet for Details & Tappable Faces */}
+      <MobileBottomSheet
+        open={showInfo}
+        onClose={() => setShowInfo(false)}
+        maxHeightClass="max-h-[75vh]"
+        surfaceClassName="border-t border-white/15 bg-[#0F1014] text-white"
+        ariaLabel="Media Details"
+      >
+        {infoContent}
+      </MobileBottomSheet>
 
-      {/* Mobile More Actions & Move Folder Bottom Sheet */}
-      {showMoreSheet && (
-        <div
-          className="fixed inset-0 z-40 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
-          onClick={() => {
-            setShowMoreSheet(false);
-            setShowMoveMenu(false);
-          }}
+      {/* Mobile Swipeable More Actions & Move Folder Bottom Sheet */}
+      <MobileBottomSheet
+        open={showMoreSheet}
+        onClose={() => {
+          setShowMoreSheet(false);
+          setShowMoveMenu(false);
+        }}
+        maxHeightClass="max-h-[78vh]"
+        surfaceClassName="border-t border-white/15 bg-[#121318] text-white"
+        ariaLabel="More options"
+      >
+        <MobileMenuPageView
+          pageKey={showMoveMenu ? "move" : "root"}
+          direction={showMoveMenu ? 1 : -1}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-h-[78vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#121318] px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-3 shadow-2xl"
-          >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25" />
-
-            {showMoveMenu ? (
-              <div className="space-y-2">
-                <div className="flex items-center justify-between px-1 pb-1">
+          {showMoveMenu ? (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1 pb-1">
+                <button
+                  type="button"
+                  onClick={() => setShowMoveMenu(false)}
+                  className="flex items-center gap-1.5 text-xs font-medium text-[#60A5FA]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>Back</span>
+                </button>
+                <span className="text-sm font-semibold text-white">Move to Folder</span>
+                <span className="w-10" />
+              </div>
+              <div className="space-y-1.5">
+                {folders.map((folder) => (
                   <button
+                    key={folder.id}
                     type="button"
-                    onClick={() => setShowMoveMenu(false)}
-                    className="flex items-center gap-1.5 text-xs font-medium text-[#60A5FA]"
+                    onClick={() => {
+                      onMoveFolder(item.id, folder.id);
+                      setShowMoveMenu(false);
+                      setShowMoreSheet(false);
+                    }}
+                    className={`flex min-h-[48px] w-full items-center justify-between rounded-2xl px-4 text-left text-sm font-medium transition-colors ${
+                      folder.id === item.folderId
+                        ? "bg-[#2563EB] text-white"
+                        : "bg-white/[0.06] text-zinc-100"
+                    }`}
                   >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    <span>Back</span>
+                    <span className="truncate">{folder.name}</span>
+                    {folder.id === item.folderId && <Check className="h-4 w-4" />}
                   </button>
-                  <span className="text-sm font-semibold text-white">Move to Folder</span>
-                  <span className="w-10" />
-                </div>
-                <div className="space-y-1.5">
-                  {folders.map((folder) => (
-                    <button
-                      key={folder.id}
-                      type="button"
-                      onClick={() => {
-                        onMoveFolder(item.id, folder.id);
-                        setShowMoveMenu(false);
-                        setShowMoreSheet(false);
-                      }}
-                      className={`flex min-h-[48px] w-full items-center justify-between rounded-2xl px-4 text-left text-sm font-medium transition-colors ${
-                        folder.id === item.folderId
-                          ? "bg-[#2563EB] text-white"
-                          : "bg-white/[0.06] text-zinc-100"
-                      }`}
-                    >
-                      <span className="truncate">{folder.name}</span>
-                      {folder.id === item.folderId && <Check className="h-4 w-4" />}
-                    </button>
-                  ))}
-                </div>
+                ))}
               </div>
-            ) : (
-              <div className="divide-y divide-white/10 overflow-hidden rounded-2xl bg-white/[0.05]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreSheet(false);
-                    onStartSlideshow(item);
-                  }}
-                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
-                >
-                  <Play className="h-4 w-4 text-zinc-400" />
-                  <span>Play Slideshow</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowMoveMenu(true)}
-                  className="flex min-h-[50px] w-full items-center justify-between px-4 text-left text-sm font-medium text-white"
-                >
-                  <span className="flex items-center gap-3.5">
-                    <FolderInput className="h-4 w-4 text-zinc-400" />
-                    <span>Move to Folder</span>
-                  </span>
-                  <span className="text-xs text-zinc-400">{folderName}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreSheet(false);
-                    handleDownload();
-                  }}
-                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
-                >
-                  <Download className="h-4 w-4 text-zinc-400" />
-                  <span>Save Copy to Device</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreSheet(false);
-                    onDuplicateItem(item.id);
-                  }}
-                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
-                >
-                  <Copy className="h-4 w-4 text-zinc-400" />
-                  <span>Duplicate</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreSheet(false);
-                    onToggleVault(item.id);
-                  }}
-                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
-                >
-                  {item.isVaulted ? (
-                    <Unlock className="h-4 w-4 text-zinc-400" />
-                  ) : (
-                    <Lock className="h-4 w-4 text-zinc-400" />
-                  )}
-                  <span>{item.isVaulted ? "Remove from Private Vault" : "Hide in Private Vault"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMoreSheet(false);
-                    setShowInfo(true);
-                  }}
-                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
-                >
-                  <Info className="h-4 w-4 text-zinc-400" />
-                  <span>Details & Rename</span>
-                </button>
-              </div>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="divide-y divide-white/10 overflow-hidden rounded-2xl bg-white/[0.05]">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreSheet(false);
+                  onStartSlideshow(item);
+                }}
+                className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+              >
+                <Play className="h-4 w-4 text-zinc-400" />
+                <span>Play Slideshow</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMoveMenu(true)}
+                className="flex min-h-[50px] w-full items-center justify-between px-4 text-left text-sm font-medium text-white"
+              >
+                <span className="flex items-center gap-3.5">
+                  <FolderInput className="h-4 w-4 text-zinc-400" />
+                  <span>Move to Folder</span>
+                </span>
+                <span className="text-xs text-zinc-400">{folderName}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreSheet(false);
+                  handleDownload();
+                }}
+                className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+              >
+                <Download className="h-4 w-4 text-zinc-400" />
+                <span>Save Copy to Device</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreSheet(false);
+                  onDuplicateItem(item.id);
+                }}
+                className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+              >
+                <Copy className="h-4 w-4 text-zinc-400" />
+                <span>Duplicate</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreSheet(false);
+                  onToggleVault(item.id);
+                }}
+                className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+              >
+                {item.isVaulted ? (
+                  <Unlock className="h-4 w-4 text-zinc-400" />
+                ) : (
+                  <Lock className="h-4 w-4 text-zinc-400" />
+                )}
+                <span>{item.isVaulted ? "Remove from Private Vault" : "Hide in Private Vault"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMoreSheet(false);
+                  setShowInfo(true);
+                }}
+                className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+              >
+                <Info className="h-4 w-4 text-zinc-400" />
+                <span>Details & Rename</span>
+              </button>
+            </div>
+          )}
+        </MobileMenuPageView>
+      </MobileBottomSheet>
+
+      {/* Horizontal Filmstrip Quick-Scrub Dock */}
+      {!immersive && items.length > 1 && scale <= 1.02 && !showInfo && !showMoreSheet && (
+        <div
+          data-no-tab-swipe="true"
+          className="absolute inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4.35rem)] z-20 flex items-center gap-1.5 overflow-x-auto px-4 py-1.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:bottom-16 md:justify-center"
+        >
+          {items.slice(Math.max(0, currentIndex - 15), Math.min(items.length, currentIndex + 16)).map((thumb) => {
+            const active = thumb.id === item.id;
+            return (
+              <button
+                key={thumb.id}
+                ref={active ? activeFilmThumbRef : undefined}
+                type="button"
+                onClick={() => onSelectItem(thumb)}
+                className={`relative h-10 w-10 shrink-0 overflow-hidden rounded-lg transition-all ${
+                  active
+                    ? "scale-110 ring-2 ring-white shadow-lg"
+                    : "opacity-55 hover:opacity-90"
+                }`}
+                aria-label={thumb.title}
+              >
+                <MediaThumb item={thumb} compact />
+              </button>
+            );
+          })}
         </div>
       )}
 

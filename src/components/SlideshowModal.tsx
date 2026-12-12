@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  ArrowLeft,
   ChevronLeft,
   ChevronRight,
   File as FileIcon,
@@ -15,6 +16,7 @@ import {
 import { MediaItem, SlideshowAnimation } from "../types/gallery";
 import { buildCssFilterString } from "../lib/imageProcessor";
 import { formatDuration } from "../lib/mediaFileSupport";
+import { pushBackHandler } from "../lib/backRegistry";
 
 interface SlideshowModalProps {
   items: MediaItem[];
@@ -44,12 +46,21 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
   const [animation, setAnimation] = useState<SlideshowAnimation>("kenburns");
   const [direction, setDirection] = useState(1);
   const [videoError, setVideoError] = useState(false);
+  const [showControls, setShowControls] = useState(true);
+  const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
 
   const currentItem = items[index];
 
   useEffect(() => {
     setVideoError(false);
   }, [currentItem?.id]);
+
+  useEffect(() => {
+    return pushBackHandler(() => {
+      onClose();
+      return true;
+    });
+  }, [onClose]);
 
   useEffect(() => {
     if (!playing || items.length <= 1) return;
@@ -124,26 +135,94 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
 
   const motionProps = getMotionProps();
 
+  const goNext = () => {
+    if (items.length <= 1) return;
+    setDirection(1);
+    setIndex((prev) => (prev + 1) % items.length);
+  };
+
+  const goPrev = () => {
+    if (items.length <= 1) return;
+    setDirection(-1);
+    setIndex((prev) => (prev - 1 + items.length) % items.length);
+  };
+
+  const handleStageTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1) return;
+    if ((e.target as HTMLElement).closest("button, audio, video, select")) return;
+    swipeStartRef.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  };
+
+  const handleStageTouchEnd = (e: React.TouchEvent) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+
+    if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      if (dx < 0) goNext();
+      else goPrev();
+      return;
+    }
+    if (dy > 95 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+      onClose();
+      return;
+    }
+    if (Math.hypot(dx, dy) < 12) {
+      setShowControls((v) => !v);
+    }
+  };
+
   return (
     <div
+      data-no-tab-swipe="true"
       className="fixed inset-0 z-50 flex flex-col bg-[#040507] text-white"
       role="dialog"
       aria-modal="true"
       aria-label="Slideshow Player"
     >
-      {/* Top Overlay Header */}
-      <header className="z-20 flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-black/60 px-4 py-3 backdrop-blur-md md:px-6">
-        <div className="min-w-0">
-          <div className="font-serif-editorial text-lg font-medium text-white truncate">
-            {currentItem.title}
-          </div>
-          <div className="font-mono-tabular text-xs text-zinc-400">
-            Slide {index + 1} of {items.length} · {ANIMATION_OPTIONS.find((a) => a.id === animation)?.label}
+      {/* Top Overlay Header (auto-hides on tap) */}
+      <header
+        className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/50 to-transparent px-3 pb-4 pt-[calc(env(safe-area-inset-top)+0.6rem)] transition-all duration-200 md:static md:border-b md:border-white/10 md:bg-black/60 md:px-6 md:py-3 md:backdrop-blur-md ${
+          showControls
+            ? "translate-y-0 opacity-100"
+            : "pointer-events-none -translate-y-full opacity-0 md:pointer-events-auto md:translate-y-0 md:opacity-100"
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white hover:bg-white/15 md:hidden"
+            aria-label="Close slideshow"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <div className="min-w-0">
+            <div className="font-serif-editorial truncate text-sm font-medium text-white md:text-lg">
+              {currentItem.title}
+            </div>
+            <div className="font-mono-tabular text-[11px] text-zinc-300 md:text-xs md:text-zinc-400">
+              {index + 1} / {items.length} · {ANIMATION_OPTIONS.find((a) => a.id === animation)?.label}
+            </div>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Animation Selector */}
+        {/* Mobile Quick Play/Pause */}
+        <button
+          type="button"
+          onClick={() => setPlaying((p) => !p)}
+          className="flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-semibold text-black md:hidden"
+        >
+          {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          <span>{playing ? "Pause" : "Play"}</span>
+        </button>
+
+        {/* Desktop Controls */}
+        <div className="hidden md:flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 p-1">
             {ANIMATION_OPTIONS.map((opt) => (
               <button
@@ -208,6 +287,8 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
 
       {/* Main Animated Stage */}
       <div
+        onTouchStart={handleStageTouchStart}
+        onTouchEnd={handleStageTouchEnd}
         className="relative flex flex-1 items-center justify-center overflow-hidden p-4 md:p-10"
         style={{ perspective: "1200px" }}
       >
@@ -279,33 +360,85 @@ export const SlideshowModal: React.FC<SlideshowModalProps> = ({
           </motion.div>
         </AnimatePresence>
 
-        {/* Left / Right Controls */}
-        {items.length > 1 && (
+        {/* Left / Right Controls (hidden on mobile in favor of swipe) */}
+        {items.length > 1 && showControls && (
           <>
             <button
               type="button"
-              onClick={() => {
-                setDirection(-1);
-                setIndex((prev) => (prev - 1 + items.length) % items.length);
-              }}
-              className="absolute left-4 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm hover:bg-black/80"
+              onClick={goPrev}
+              className="hidden md:flex absolute left-4 top-1/2 h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm hover:bg-black/80"
               aria-label="Previous slide"
             >
               <ChevronLeft className="h-5 w-5" />
             </button>
             <button
               type="button"
-              onClick={() => {
-                setDirection(1);
-                setIndex((prev) => (prev + 1) % items.length);
-              }}
-              className="absolute right-4 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm hover:bg-black/80"
+              onClick={goNext}
+              className="hidden md:flex absolute right-4 top-1/2 h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm hover:bg-black/80"
               aria-label="Next slide"
             >
               <ChevronRight className="h-5 w-5" />
             </button>
           </>
         )}
+      </div>
+
+      {/* Mobile Compact Bottom Control Bar (auto-hides on tap) */}
+      <div
+        className={`absolute inset-x-0 bottom-0 z-20 space-y-2.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-6 transition-all duration-200 md:hidden ${
+          showControls
+            ? "translate-y-0 opacity-100"
+            : "pointer-events-none translate-y-full opacity-0"
+        }`}
+      >
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {ANIMATION_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setAnimation(opt.id)}
+              className={`min-h-[34px] shrink-0 rounded-full px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                animation === opt.id
+                  ? "bg-[#2563EB] text-white"
+                  : "bg-white/10 text-zinc-300"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            {[2, 4, 6, 8].map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                onClick={() => setIntervalSec(sec)}
+                className={`h-9 rounded-full px-3 font-mono-tabular text-xs font-medium ${
+                  intervalSec === sec
+                    ? "bg-white text-black"
+                    : "bg-white/10 text-zinc-300"
+                }`}
+              >
+                {sec}s
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setLoop((l) => !l)}
+            className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium ${
+              loop
+                ? "bg-[#2563EB]/25 text-[#60A5FA]"
+                : "bg-white/10 text-zinc-400"
+            }`}
+          >
+            <Repeat className="h-3.5 w-3.5" />
+            <span>Loop</span>
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { motion } from "motion/react";
 import {
   FolderOpen,
   Github,
@@ -20,6 +21,12 @@ import {
   requestAndroidMediaPermission,
   setAndroidCanNavigateBack,
 } from "./lib/androidBridge";
+import {
+  dispatchBackHandler,
+  hasActiveBackHandlers,
+  pushBackHandler,
+  subscribeBackHandlers,
+} from "./lib/backRegistry";
 import {
   DetectedFaceMeta,
   FaceAngleCategory,
@@ -123,6 +130,13 @@ export default function App() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
+  const [tabDirection, setTabDirection] = useState(1);
+  const [tabSwipeDx, setTabSwipeDx] = useState(0);
+  const tabSwipeRef = useRef<{
+    x: number;
+    y: number;
+    locked: "x" | "y" | null;
+  } | null>(null);
 
   useEffect(() => {
     mediaRef.current = media;
@@ -781,13 +795,147 @@ export default function App() {
     );
   };
 
-  const navItems: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-    { id: "photos", label: "Photos", icon: Images },
-    { id: "folders", label: "Folders", icon: FolderOpen },
-    { id: "faces", label: "Faces", icon: ScanFace },
-    { id: "vault", label: "Vault", icon: Lock },
-    ...(!isAndroidApp ? [{ id: "github" as MainTab, label: "GitHub", icon: Github }] : []),
-  ];
+  const navItems: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }> = useMemo(
+    () => [
+      { id: "photos", label: "Photos", icon: Images },
+      { id: "folders", label: "Folders", icon: FolderOpen },
+      { id: "faces", label: "Faces", icon: ScanFace },
+      { id: "vault", label: "Vault", icon: Lock },
+      ...(!isAndroidApp ? [{ id: "github" as MainTab, label: "GitHub", icon: Github }] : []),
+    ],
+    [isAndroidApp]
+  );
+
+  const switchTab = useCallback(
+    (nextTab: MainTab) => {
+      if (nextTab === activeTab) return;
+      const curIdx = navItems.findIndex((n) => n.id === activeTab);
+      const nextIdx = navItems.findIndex((n) => n.id === nextTab);
+      setTabDirection(nextIdx >= curIdx ? 1 : -1);
+      setActiveTab(nextTab);
+    },
+    [activeTab, navItems]
+  );
+
+  useEffect(() => {
+    if (!editorItem) return;
+    return pushBackHandler(() => {
+      setEditorItem(null);
+      return true;
+    });
+  }, [editorItem]);
+
+  useEffect(() => {
+    if (!cutoutContext) return;
+    return pushBackHandler(() => {
+      setCutoutContext(null);
+      return true;
+    });
+  }, [cutoutContext]);
+
+  useEffect(() => {
+    if (!detailsContext) return;
+    return pushBackHandler(() => {
+      setDetailsContext(null);
+      return true;
+    });
+  }, [detailsContext]);
+
+  useEffect(() => {
+    if (!showAndroidModal) return;
+    return pushBackHandler(() => {
+      setShowAndroidModal(false);
+      return true;
+    });
+  }, [showAndroidModal]);
+
+  useEffect(() => {
+    const syncCanGoBack = () => {
+      setAndroidCanNavigateBack(hasActiveBackHandlers() || activeTab !== "photos");
+    };
+    syncCanGoBack();
+    const unsubscribe = subscribeBackHandlers(syncCanGoBack);
+
+    window.__kromaHandleAndroidBack = () => {
+      if (dispatchBackHandler()) {
+        return true;
+      }
+      if (activeTab !== "photos") {
+        switchTab("photos");
+        return true;
+      }
+      return false;
+    };
+
+    return () => {
+      unsubscribe();
+      delete window.__kromaHandleAndroidBack;
+    };
+  }, [activeTab, switchTab]);
+
+  const handleMainTouchStart = (e: React.TouchEvent) => {
+    if (e.touches.length !== 1 || hasActiveBackHandlers()) {
+      tabSwipeRef.current = null;
+      return;
+    }
+    const target = e.target as HTMLElement;
+    if (target.closest("[data-no-tab-swipe='true'], input, textarea, select, video, audio")) {
+      tabSwipeRef.current = null;
+      return;
+    }
+    tabSwipeRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+      locked: null,
+    };
+  };
+
+  const handleMainTouchMove = (e: React.TouchEvent) => {
+    const st = tabSwipeRef.current;
+    if (!st || e.touches.length !== 1) return;
+    if (hasActiveBackHandlers()) {
+      tabSwipeRef.current = null;
+      setTabSwipeDx(0);
+      return;
+    }
+    const dx = e.touches[0].clientX - st.x;
+    const dy = e.touches[0].clientY - st.y;
+    if (!st.locked) {
+      if (Math.hypot(dx, dy) < 16) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.45) {
+        st.locked = "x";
+      } else {
+        st.locked = "y";
+        return;
+      }
+    }
+    if (st.locked === "x") {
+      const curIdx = navItems.findIndex((n) => n.id === activeTab);
+      const atStart = curIdx === 0 && dx > 0;
+      const atEnd = curIdx === navItems.length - 1 && dx < 0;
+      const damped = atStart || atEnd ? dx * 0.22 : Math.max(-96, Math.min(96, dx * 0.45));
+      setTabSwipeDx(damped);
+    }
+  };
+
+  const handleMainTouchEnd = (e: React.TouchEvent) => {
+    const st = tabSwipeRef.current;
+    tabSwipeRef.current = null;
+    if (!st || st.locked !== "x") {
+      setTabSwipeDx(0);
+      return;
+    }
+    const touch = e.changedTouches[0];
+    const dx = touch ? touch.clientX - st.x : 0;
+    setTabSwipeDx(0);
+
+    const curIdx = navItems.findIndex((n) => n.id === activeTab);
+    if (dx < -62 && curIdx < navItems.length - 1) {
+      switchTab(navItems[curIdx + 1].id);
+    } else if (dx > 62 && curIdx > 0) {
+      switchTab(navItems[curIdx - 1].id);
+    }
+  };
 
   return (
     <div
@@ -849,7 +997,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setActiveTab("photos");
+              switchTab("photos");
               setFilter((f) => ({ ...f, folderId: "all" }));
             }}
             className="text-base font-bold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0 md:text-lg"
@@ -865,7 +1013,7 @@ export default function App() {
                 <button
                   key={nav.id}
                   type="button"
-                  onClick={() => setActiveTab(nav.id)}
+                  onClick={() => switchTab(nav.id)}
                   className={`relative py-1.5 transition-colors whitespace-nowrap shrink-0 ${
                     active
                       ? "text-zinc-950 dark:text-white"
@@ -922,14 +1070,29 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <main className="mx-auto w-full max-w-7xl flex-1 px-3 pb-24 pt-[calc(env(safe-area-inset-top)+0.65rem)] md:px-6 md:pb-12 md:pt-6">
+      <main
+        onTouchStart={handleMainTouchStart}
+        onTouchMove={handleMainTouchMove}
+        onTouchEnd={handleMainTouchEnd}
+        onTouchCancel={handleMainTouchEnd}
+        className="mx-auto w-full max-w-7xl flex-1 touch-pan-y overflow-x-clip px-3 pb-24 pt-[calc(env(safe-area-inset-top)+0.65rem)] md:px-6 md:pb-12 md:pt-6"
+      >
         {loading ? (
           <div className="flex flex-col items-center justify-center py-28 text-zinc-400">
             <Loader2 className="h-7 w-7 animate-spin text-[#2563EB]" />
             <p className="mt-3 text-xs font-medium">Loading gallery...</p>
           </div>
         ) : (
-          <>
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0.72, x: tabDirection * 24 }}
+            animate={{ opacity: 1, x: tabSwipeDx }}
+            transition={
+              tabSwipeDx !== 0
+                ? { type: "tween", duration: 0 }
+                : { duration: 0.18, ease: [0.16, 1, 0.3, 1] }
+            }
+          >
             {activeTab === "photos" && (
               <>
                 {isAndroidApp && !mediaAccessInfo.hasFullVisual && (
@@ -1053,7 +1216,7 @@ export default function App() {
                 }}
                 onOpenFolder={(folderId) => {
                   setFilter((prev) => ({ ...prev, folderId }));
-                  setActiveTab("photos");
+                  switchTab("photos");
                 }}
                 onStartFolderSlideshow={(items) =>
                   setSlideshowState({ items, initialIndex: 0 })
@@ -1148,7 +1311,7 @@ export default function App() {
                 onNotify={showToast}
               />
             )}
-          </>
+          </motion.div>
         )}
       </main>
 
@@ -1197,7 +1360,7 @@ export default function App() {
             <button
               key={nav.id}
               type="button"
-              onClick={() => setActiveTab(nav.id)}
+              onClick={() => switchTab(nav.id)}
               className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 active
                   ? "text-[#2563EB] dark:text-[#60A5FA]"

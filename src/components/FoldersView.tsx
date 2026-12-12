@@ -1,8 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronRight, Folder, FolderPlus, LayoutGrid, List, Moon, MoreVertical, Play, Sun, Trash2 } from "lucide-react";
 import { GalleryFolder, MediaItem, ViewLayoutMode } from "../types/gallery";
 import { MediaThumb } from "./MediaThumb";
 import { isAndroidNativeApp } from "../lib/androidBridge";
+import { MobileBottomSheet, MobileMenuPageView } from "./MobileBottomSheet";
+import { pushBackHandler } from "../lib/backRegistry";
 
 interface FoldersViewProps {
   folders: GalleryFolder[];
@@ -31,6 +33,22 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
   const [mobileMenuPage, setMobileMenuPage] = useState<"root" | "view">("root");
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
+
+  useEffect(() => {
+    if (!showCreate) return;
+    return pushBackHandler(() => {
+      setShowCreate(false);
+      return true;
+    });
+  }, [showCreate]);
+
+  useEffect(() => {
+    if (!showMobileMenu || mobileMenuPage === "root") return;
+    return pushBackHandler(() => {
+      setMobileMenuPage("root");
+      return true;
+    });
+  }, [showMobileMenu, mobileMenuPage]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -339,130 +357,127 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
       )}
 
       {/* Native Mobile Overflow List Menu Sheet */}
-      {showMobileMenu && (
-        <div
-          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
-          onClick={() => {
-            setShowMobileMenu(false);
-            setMobileMenuPage("root");
-          }}
+      <MobileBottomSheet
+        open={showMobileMenu}
+        onClose={() => {
+          setShowMobileMenu(false);
+          setMobileMenuPage("root");
+        }}
+        ariaLabel="Folders menu"
+      >
+        <MobileMenuPageView
+          pageKey={mobileMenuPage}
+          direction={mobileMenuPage === "view" ? 1 : -1}
         >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full rounded-t-3xl border-t border-black/10 bg-[#F7F7F5] px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] shadow-2xl dark:border-white/10 dark:bg-[#121318]"
-          >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-zinc-300 dark:bg-white/20" />
+          {mobileMenuPage === "root" ? (
+            <div className="space-y-3">
+              <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileMenu(false);
+                    setShowCreate(true);
+                  }}
+                  className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                >
+                  <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                    <FolderPlus className="h-[18px] w-[18px] text-[#2563EB] dark:text-[#60A5FA]" />
+                    <span>New Folder</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-zinc-400" />
+                </button>
 
-            {mobileMenuPage === "root" ? (
-              <div className="space-y-3">
-                <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuPage("view")}
+                  className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                >
+                  <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                    <LayoutGrid className="h-[18px] w-[18px] text-zinc-500 dark:text-zinc-400" />
+                    <span>View</span>
+                  </span>
+                  <span className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                    <span>{viewMode === "grid" ? "Grid" : "List"}</span>
+                    <ChevronRight className="h-4 w-4" />
+                  </span>
+                </button>
+              </div>
+
+              {onToggleDarkMode && (
+                <div className="overflow-hidden rounded-2xl bg-white dark:bg-[#1B1D24]">
                   <button
+                    type="button"
+                    onClick={onToggleDarkMode}
+                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                  >
+                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                      {darkMode ? (
+                        <Moon className="h-[18px] w-[18px] text-zinc-400" />
+                      ) : (
+                        <Sun className="h-[18px] w-[18px] text-amber-500" />
+                      )}
+                      <span>Dark Theme</span>
+                    </span>
+                    <span
+                      className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                        darkMode ? "bg-[#2563EB]" : "bg-zinc-300"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                          darkMode ? "translate-x-6" : "translate-x-1"
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between px-1">
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuPage("root")}
+                  className="flex h-9 items-center gap-1.5 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  <span>Menu</span>
+                </button>
+                <span className="text-sm font-semibold text-zinc-900 dark:text-white">
+                  Folder Layout
+                </span>
+                <span className="w-12" />
+              </div>
+
+              <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
+                {(
+                  [
+                    { id: "grid", label: "Grid View" },
+                    { id: "list", label: "List View" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
                     type="button"
                     onClick={() => {
+                      setViewMode(opt.id);
                       setShowMobileMenu(false);
-                      setShowCreate(true);
+                      setMobileMenuPage("root");
                     }}
-                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                    className="flex min-h-[52px] w-full items-center justify-between px-4 text-left text-sm font-medium text-zinc-900 active:bg-black/5 dark:text-white dark:active:bg-white/5"
                   >
-                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
-                      <FolderPlus className="h-[18px] w-[18px] text-[#2563EB] dark:text-[#60A5FA]" />
-                      <span>New Folder</span>
-                    </span>
-                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                    <span>{opt.label}</span>
+                    {viewMode === opt.id && (
+                      <Check className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
+                    )}
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setMobileMenuPage("view")}
-                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
-                  >
-                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
-                      <LayoutGrid className="h-[18px] w-[18px] text-zinc-500 dark:text-zinc-400" />
-                      <span>View</span>
-                    </span>
-                    <span className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-                      <span>{viewMode === "grid" ? "Grid" : "List"}</span>
-                      <ChevronRight className="h-4 w-4" />
-                    </span>
-                  </button>
-                </div>
-
-                {onToggleDarkMode && (
-                  <div className="overflow-hidden rounded-2xl bg-white dark:bg-[#1B1D24]">
-                    <button
-                      type="button"
-                      onClick={onToggleDarkMode}
-                      className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
-                    >
-                      <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
-                        {darkMode ? (
-                          <Moon className="h-[18px] w-[18px] text-zinc-400" />
-                        ) : (
-                          <Sun className="h-[18px] w-[18px] text-amber-500" />
-                        )}
-                        <span>Dark Theme</span>
-                      </span>
-                      <span
-                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
-                          darkMode ? "bg-[#2563EB]" : "bg-zinc-300"
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                            darkMode ? "translate-x-6" : "translate-x-1"
-                          }`}
-                        />
-                      </span>
-                    </button>
-                  </div>
-                )}
+                ))}
               </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between px-1">
-                  <button
-                    type="button"
-                    onClick={() => setMobileMenuPage("root")}
-                    className="flex h-9 items-center gap-1.5 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                    <span>Menu</span>
-                  </button>
-                  <span className="text-sm font-semibold text-zinc-900 dark:text-white">
-                    Folder Layout
-                  </span>
-                  <span className="w-12" />
-                </div>
-
-                <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
-                  {(
-                    [
-                      { id: "grid", label: "Grid View" },
-                      { id: "list", label: "List View" },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        setViewMode(opt.id);
-                        setShowMobileMenu(false);
-                        setMobileMenuPage("root");
-                      }}
-                      className="flex min-h-[52px] w-full items-center justify-between px-4 text-left text-sm font-medium text-zinc-900 active:bg-black/5 dark:text-white dark:active:bg-white/5"
-                    >
-                      <span>{opt.label}</span>
-                      {viewMode === opt.id && (
-                        <Check className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+            </div>
+          )}
+        </MobileMenuPageView>
+      </MobileBottomSheet>
     </div>
   );
 };
