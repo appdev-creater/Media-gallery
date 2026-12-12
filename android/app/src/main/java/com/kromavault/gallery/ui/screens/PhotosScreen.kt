@@ -817,7 +817,6 @@ fun PhotosScreen(
                 }
             }
         }
-        }
 
         // Dynamic Compact Top-Right Anchored Menu Popover
         TopRightPopoverMenu(

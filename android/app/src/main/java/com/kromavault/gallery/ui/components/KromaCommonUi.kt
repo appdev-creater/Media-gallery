@@ -356,7 +356,7 @@ fun TopRightPopoverMenu(
             exit = scaleOut(
                 targetScale = 0.86f,
                 transformOrigin = TransformOrigin(0.95f, 0f),
-                animationSpec = spring(stiffness = Spring.StiffnessMediumHigh)
+                animationSpec = spring(stiffness = Spring.StiffnessHigh)
             ) + fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopEnd)

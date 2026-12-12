@@ -528,6 +528,7 @@ fun FacesScreen(
                 }
             }
         }
+        }
 
         TopRightPopoverMenu(
             expanded = showMenuPopover,
