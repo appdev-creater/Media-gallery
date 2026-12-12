@@ -37,15 +37,11 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -65,13 +61,13 @@ import com.kromavault.gallery.data.GalleryFolder
 import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.ViewLayoutMode
 import com.kromavault.gallery.ui.components.MediaThumbnailView
-import com.kromavault.gallery.ui.components.SectionGroupCard
-import com.kromavault.gallery.ui.components.SheetMenuRow
+import com.kromavault.gallery.ui.components.PopoverQuickTile
+import com.kromavault.gallery.ui.components.PopoverSegmentBar
+import com.kromavault.gallery.ui.components.TopRightPopoverMenu
 import com.kromavault.gallery.ui.components.formatBytes
 import com.kromavault.gallery.ui.theme.SapphireBlue
 import com.kromavault.gallery.ui.theme.SapphireLight
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FoldersScreen(
     folders: List<GalleryFolder>,
@@ -86,7 +82,7 @@ fun FoldersScreen(
 ) {
     var viewMode by remember { mutableStateOf(ViewLayoutMode.GRID) }
     var showCreateDialog by remember { mutableStateOf(false) }
-    var showMenuSheet by remember { mutableStateOf(false) }
+    var showMenuPopover by remember { mutableStateOf(false) }
     var folderName by remember { mutableStateOf("") }
     var folderDesc by remember { mutableStateOf("") }
 
@@ -101,7 +97,8 @@ fun FoldersScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -134,8 +131,12 @@ fun FoldersScreen(
             IconButton(onClick = { showCreateDialog = true }) {
                 Icon(Icons.Rounded.CreateNewFolder, contentDescription = "New folder", tint = SapphireLight)
             }
-            IconButton(onClick = { showMenuSheet = true }) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "Menu")
+            IconButton(onClick = { showMenuPopover = !showMenuPopover }) {
+                Icon(
+                    Icons.Rounded.MoreVert,
+                    contentDescription = "Menu",
+                    tint = if (showMenuPopover) SapphireLight else MaterialTheme.colorScheme.onBackground
+                )
             }
         }
 
@@ -334,6 +335,45 @@ fun FoldersScreen(
                 }
             }
         }
+        }
+
+        TopRightPopoverMenu(
+            expanded = showMenuPopover,
+            onDismiss = { showMenuPopover = false },
+            width = 236.dp,
+            topOffset = 52.dp
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PopoverQuickTile(
+                    icon = Icons.Rounded.CreateNewFolder,
+                    label = "New Folder",
+                    tint = SapphireLight,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showMenuPopover = false
+                        showCreateDialog = true
+                    }
+                )
+                PopoverQuickTile(
+                    icon = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                    label = if (darkMode) "Dark" else "Light",
+                    active = darkMode,
+                    tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleDarkMode
+                )
+            }
+
+            PopoverSegmentBar(
+                options = ViewLayoutMode.entries,
+                selected = viewMode,
+                labelFor = { it.label },
+                onSelect = { viewMode = it }
+            )
+        }
     }
 
     if (showCreateDialog) {
@@ -377,62 +417,5 @@ fun FoldersScreen(
                 TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") }
             }
         )
-    }
-
-    if (showMenuSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showMenuSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SectionGroupCard {
-                    SheetMenuRow(
-                        icon = Icons.Rounded.CreateNewFolder,
-                        label = "New Folder",
-                        iconTint = SapphireLight,
-                        onClick = {
-                            showMenuSheet = false
-                            showCreateDialog = true
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.GridView,
-                        label = "Switch View",
-                        valueText = viewMode.label,
-                        onClick = {
-                            viewMode = if (viewMode == ViewLayoutMode.GRID) ViewLayoutMode.LIST else ViewLayoutMode.GRID
-                            showMenuSheet = false
-                        }
-                    )
-                }
-                SectionGroupCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleDarkMode() }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                            contentDescription = null,
-                            tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Text("Dark Theme", fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Switch(checked = darkMode, onCheckedChange = { onToggleDarkMode() })
-                    }
-                }
-            }
-        }
     }
 }

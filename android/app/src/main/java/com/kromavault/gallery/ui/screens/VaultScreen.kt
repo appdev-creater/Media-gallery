@@ -41,14 +41,11 @@ import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -68,13 +65,14 @@ import androidx.compose.ui.unit.sp
 import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.ViewLayoutMode
 import com.kromavault.gallery.ui.components.MediaThumbnailView
-import com.kromavault.gallery.ui.components.SectionGroupCard
-import com.kromavault.gallery.ui.components.SheetMenuRow
+import com.kromavault.gallery.ui.components.PopoverActionRow
+import com.kromavault.gallery.ui.components.PopoverQuickTile
+import com.kromavault.gallery.ui.components.PopoverSegmentBar
+import com.kromavault.gallery.ui.components.TopRightPopoverMenu
 import com.kromavault.gallery.ui.components.formatBytes
 import com.kromavault.gallery.ui.theme.SapphireBlue
 import com.kromavault.gallery.ui.theme.SapphireLight
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun VaultScreen(
     vaultedItems: List<MediaItem>,
@@ -94,7 +92,7 @@ fun VaultScreen(
     var viewMode by remember { mutableStateOf(ViewLayoutMode.GRID) }
     var selectionMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }
-    var showMenuSheet by remember { mutableStateOf(false) }
+    var showMenuPopover by remember { mutableStateOf(false) }
 
     BackHandler(enabled = selectionMode) {
         selectionMode = false
@@ -115,7 +113,8 @@ fun VaultScreen(
         vaultedItems.filter { set.contains(it.id) }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -174,8 +173,12 @@ fun VaultScreen(
                 IconButton(onClick = onLockVault) {
                     Icon(Icons.Rounded.Lock, contentDescription = "Lock Vault", tint = SapphireLight)
                 }
-                IconButton(onClick = { showMenuSheet = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Menu")
+                IconButton(onClick = { showMenuPopover = !showMenuPopover }) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "Menu",
+                        tint = if (showMenuPopover) SapphireLight else MaterialTheme.colorScheme.onBackground
+                    )
                 }
             }
         }
@@ -324,70 +327,63 @@ fun VaultScreen(
                 }
             }
         }
-    }
+        }
 
-    if (showMenuSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showMenuSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
+        TopRightPopoverMenu(
+            expanded = showMenuPopover,
+            onDismiss = { showMenuPopover = false },
+            width = 242.dp,
+            topOffset = 52.dp
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SectionGroupCard {
-                    SheetMenuRow(
-                        icon = Icons.Rounded.SelectAll,
-                        label = "Select Items",
-                        onClick = {
-                            showMenuSheet = false
-                            selectionMode = true
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Key,
-                        label = "Change Vault PIN",
-                        onClick = {
-                            showMenuSheet = false
-                            onResetPin()
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Lock,
-                        label = "Lock Vault Now",
-                        iconTint = SapphireLight,
-                        onClick = {
-                            showMenuSheet = false
-                            onLockVault()
-                        }
-                    )
-                }
-                SectionGroupCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleDarkMode() }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                            contentDescription = null,
-                            tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Text("Dark Theme", fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Switch(checked = darkMode, onCheckedChange = { onToggleDarkMode() })
+                PopoverQuickTile(
+                    icon = Icons.Rounded.SelectAll,
+                    label = "Select",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showMenuPopover = false
+                        selectionMode = true
                     }
-                }
+                )
+                PopoverQuickTile(
+                    icon = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                    label = if (darkMode) "Dark" else "Light",
+                    active = darkMode,
+                    tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleDarkMode
+                )
             }
+
+            PopoverSegmentBar(
+                options = ViewLayoutMode.entries,
+                selected = viewMode,
+                labelFor = { it.label },
+                onSelect = { viewMode = it }
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+
+            PopoverActionRow(
+                icon = Icons.Rounded.Key,
+                label = "Change Vault PIN",
+                onClick = {
+                    showMenuPopover = false
+                    onResetPin()
+                }
+            )
+            PopoverActionRow(
+                icon = Icons.Rounded.Lock,
+                label = "Lock Vault Now",
+                iconTint = SapphireLight,
+                onClick = {
+                    showMenuPopover = false
+                    onLockVault()
+                }
+            )
         }
     }
 }

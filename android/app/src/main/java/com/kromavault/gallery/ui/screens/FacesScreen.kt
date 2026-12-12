@@ -55,7 +55,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -88,8 +87,11 @@ import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.MediaKind
 import com.kromavault.gallery.data.ViewLayoutMode
 import com.kromavault.gallery.ui.components.MediaThumbnailView
+import com.kromavault.gallery.ui.components.PopoverActionRow
+import com.kromavault.gallery.ui.components.PopoverQuickTile
+import com.kromavault.gallery.ui.components.PopoverSegmentBar
 import com.kromavault.gallery.ui.components.SectionGroupCard
-import com.kromavault.gallery.ui.components.SheetMenuRow
+import com.kromavault.gallery.ui.components.TopRightPopoverMenu
 import com.kromavault.gallery.ui.theme.SapphireBlue
 import com.kromavault.gallery.ui.theme.SapphireLight
 import kotlinx.coroutines.launch
@@ -125,7 +127,7 @@ fun FacesScreen(
     var selectedProfileId by remember { mutableStateOf<String?>(null) }
     var showNewProfileDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
-    var showMenuSheet by remember { mutableStateOf(false) }
+    var showMenuPopover by remember { mutableStateOf(false) }
 
     var newName by remember { mutableStateOf("") }
     var newNotes by remember { mutableStateOf("") }
@@ -174,7 +176,8 @@ fun FacesScreen(
         selectedProfileId = null
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
         if (selectedProfile != null) {
             val profileAngles = remember(angles, selectedProfile.id) {
                 angles.filter { it.profileId == selectedProfile.id }
@@ -357,8 +360,12 @@ fun FacesScreen(
                 IconButton(onClick = { showNewProfileDialog = true }) {
                     Icon(Icons.Rounded.PersonAdd, contentDescription = "New profile")
                 }
-                IconButton(onClick = { showMenuSheet = true }) {
-                    Icon(Icons.Rounded.MoreVert, contentDescription = "Menu")
+                IconButton(onClick = { showMenuPopover = !showMenuPopover }) {
+                    Icon(
+                        Icons.Rounded.MoreVert,
+                        contentDescription = "Menu",
+                        tint = if (showMenuPopover) SapphireLight else MaterialTheme.colorScheme.onBackground
+                    )
                 }
             }
 
@@ -520,6 +527,73 @@ fun FacesScreen(
                     }
                 }
             }
+        }
+
+        TopRightPopoverMenu(
+            expanded = showMenuPopover,
+            onDismiss = { showMenuPopover = false },
+            width = 248.dp,
+            topOffset = 52.dp
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PopoverQuickTile(
+                    icon = Icons.Rounded.Face,
+                    label = "Face Mask",
+                    tint = SapphireLight,
+                    enabled = availablePhotos.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showMenuPopover = false
+                        pickerTargetProfileId = null
+                        pickerPhoto = null
+                        pickerFaces = emptyList()
+                        showFacePickerSheet = true
+                    }
+                )
+                PopoverQuickTile(
+                    icon = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                    label = if (darkMode) "Dark" else "Light",
+                    active = darkMode,
+                    tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleDarkMode
+                )
+            }
+
+            PopoverSegmentBar(
+                options = ViewLayoutMode.entries,
+                selected = viewMode,
+                labelFor = { it.label },
+                onSelect = { viewMode = it }
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+
+            PopoverActionRow(
+                icon = Icons.Rounded.PersonAdd,
+                label = "New Person Profile",
+                onClick = {
+                    showMenuPopover = false
+                    showNewProfileDialog = true
+                }
+            )
+            PopoverActionRow(
+                icon = Icons.Rounded.Archive,
+                label = "Backup Cutouts (.zip)",
+                enabled = angles.isNotEmpty(),
+                onClick = {
+                    showMenuPopover = false
+                    MediaExportHelper.exportFaceAnglesZip(
+                        context,
+                        profiles,
+                        angles,
+                        "KromaVault_Faces_${System.currentTimeMillis()}.zip"
+                    )
+                }
+            )
         }
     }
 
@@ -749,80 +823,5 @@ fun FacesScreen(
                 TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
             }
         )
-    }
-
-    if (showMenuSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showMenuSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SectionGroupCard {
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Face,
-                        label = "Make Face Mask",
-                        iconTint = SapphireLight,
-                        enabled = availablePhotos.isNotEmpty(),
-                        onClick = {
-                            showMenuSheet = false
-                            pickerTargetProfileId = null
-                            pickerPhoto = null
-                            pickerFaces = emptyList()
-                            showFacePickerSheet = true
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.PersonAdd,
-                        label = "New Person Profile",
-                        onClick = {
-                            showMenuSheet = false
-                            showNewProfileDialog = true
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Archive,
-                        label = "Backup All Cutouts (.zip)",
-                        enabled = angles.isNotEmpty(),
-                        onClick = {
-                            showMenuSheet = false
-                            MediaExportHelper.exportFaceAnglesZip(
-                                context,
-                                profiles,
-                                angles,
-                                "KromaVault_Faces_${System.currentTimeMillis()}.zip"
-                            )
-                        }
-                    )
-                }
-                SectionGroupCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onToggleDarkMode() }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                            contentDescription = null,
-                            tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(14.dp))
-                        Text("Dark Theme", fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                        Switch(checked = darkMode, onCheckedChange = { onToggleDarkMode() })
-                    }
-                }
-            }
-        }
     }
 }

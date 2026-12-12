@@ -1,15 +1,11 @@
 package com.kromavault.gallery.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,7 +43,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -61,14 +56,16 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Settings
@@ -87,7 +84,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -126,9 +122,13 @@ import com.kromavault.gallery.data.OrientationFilter
 import com.kromavault.gallery.data.SortOrder
 import com.kromavault.gallery.data.ViewLayoutMode
 import com.kromavault.gallery.ui.components.MediaThumbnailView
+import com.kromavault.gallery.ui.components.PopoverActionRow
+import com.kromavault.gallery.ui.components.PopoverQuickTile
+import com.kromavault.gallery.ui.components.PopoverSegmentBar
 import com.kromavault.gallery.ui.components.SectionGroupCard
 import com.kromavault.gallery.ui.components.SelectedDetailsBottomSheet
 import com.kromavault.gallery.ui.components.SheetMenuRow
+import com.kromavault.gallery.ui.components.TopRightPopoverMenu
 import com.kromavault.gallery.ui.components.formatBytes
 import com.kromavault.gallery.ui.components.formatDateShort
 import com.kromavault.gallery.ui.components.formatMonthBucket
@@ -138,11 +138,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private enum class PhotosMenuPage {
-    ROOT,
-    COLUMNS,
+private enum class PhotosPopoverSection {
+    NONE,
     SORT,
-    ORIENTATION,
     ALBUM
 }
 
@@ -182,8 +180,8 @@ fun PhotosScreen(
     var selectionMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }
 
-    var showOptionsSheet by remember { mutableStateOf(false) }
-    var menuPage by remember { mutableStateOf(PhotosMenuPage.ROOT) }
+    var showOptionsPopover by remember { mutableStateOf(false) }
+    var expandedSection by remember { mutableStateOf(PhotosPopoverSection.NONE) }
     var showSelectionMoreSheet by remember { mutableStateOf(false) }
     var showMoveSheet by remember { mutableStateOf(false) }
     var showSelectedDetailsSheet by remember { mutableStateOf(false) }
@@ -350,14 +348,19 @@ fun PhotosScreen(
                             onClick = { showSearch = !showSearch }
                         )
 
-                        // Overflow dynamic menu
+                        // Overflow dynamic top-right popover menu
                         TopHeaderIconButton(
                             icon = Icons.Rounded.MoreVert,
                             contentDescription = "Gallery options",
-                            active = filter.hasNonDefaultOptions,
+                            active = showOptionsPopover || filter.hasNonDefaultOptions,
                             onClick = {
-                                menuPage = PhotosMenuPage.ROOT
-                                showOptionsSheet = true
+                                if (showOptionsPopover) {
+                                    showOptionsPopover = false
+                                    expandedSection = PhotosPopoverSection.NONE
+                                } else {
+                                    expandedSection = PhotosPopoverSection.NONE
+                                    showOptionsPopover = true
+                                }
                             }
                         )
                     }
@@ -814,209 +817,202 @@ fun PhotosScreen(
                 }
             }
         }
-    }
-
-    // Dynamic Overflow Menu Sheet (Swipe-down + Sliding Drill-down Submenus)
-    if (showOptionsSheet) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        BackHandler(enabled = menuPage != PhotosMenuPage.ROOT) {
-            menuPage = PhotosMenuPage.ROOT
         }
-        ModalBottomSheet(
-            onDismissRequest = {
-                showOptionsSheet = false
-                menuPage = PhotosMenuPage.ROOT
+
+        // Dynamic Compact Top-Right Anchored Menu Popover
+        TopRightPopoverMenu(
+            expanded = showOptionsPopover,
+            onDismiss = {
+                showOptionsPopover = false
+                expandedSection = PhotosPopoverSection.NONE
             },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
+            width = 272.dp,
+            topOffset = 50.dp
         ) {
-            AnimatedContent(
-                targetState = menuPage,
-                transitionSpec = {
-                    val forward = targetState != PhotosMenuPage.ROOT
-                    (slideInHorizontally { if (forward) it / 2 else -it / 2 } + fadeIn()) togetherWith
-                        (slideOutHorizontally { if (forward) -it / 2 else it / 2 } + fadeOut())
+            // Top quick-action strip (Select, Theme, conditional Reset)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PopoverQuickTile(
+                    icon = Icons.Rounded.SelectAll,
+                    label = "Select",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        showOptionsPopover = false
+                        expandedSection = PhotosPopoverSection.NONE
+                        selectionMode = true
+                    }
+                )
+                PopoverQuickTile(
+                    icon = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                    label = if (darkMode) "Dark" else "Light",
+                    active = darkMode,
+                    tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
+                    modifier = Modifier.weight(1f),
+                    onClick = onToggleDarkMode
+                )
+                if (filter.hasNonDefaultOptions) {
+                    PopoverQuickTile(
+                        icon = Icons.Rounded.RestartAlt,
+                        label = "Reset",
+                        tint = Color(0xFFF43F5E),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            onUpdateFilter {
+                                it.copy(
+                                    sortOrder = SortOrder.NEWEST,
+                                    orientation = OrientationFilter.ALL,
+                                    folderId = "all"
+                                )
+                            }
+                            expandedSection = PhotosPopoverSection.NONE
+                        }
+                    )
+                }
+            }
+
+            // Live 1-tap Grid Density segmented bar
+            PopoverSegmentBar(
+                options = GridDensity.entries,
+                selected = gridDensity,
+                labelFor = { it.label },
+                onSelect = { opt ->
+                    viewMode = ViewLayoutMode.GRID
+                    onSetGridDensity(opt)
+                }
+            )
+
+            // Live 1-tap Orientation segmented bar
+            PopoverSegmentBar(
+                options = OrientationFilter.entries,
+                selected = filter.orientation,
+                labelFor = { it.label },
+                onSelect = { opt ->
+                    onUpdateFilter { it.copy(orientation = opt) }
+                }
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+
+            // Inline Sort Accordion
+            PopoverActionRow(
+                icon = Icons.Rounded.Sort,
+                label = "Sort",
+                valueText = when (filter.sortOrder) {
+                    SortOrder.NEWEST -> "Newest"
+                    SortOrder.OLDEST -> "Oldest"
+                    SortOrder.LARGEST -> "Largest"
+                    SortOrder.NAME_AZ -> "A–Z"
                 },
-                label = "PhotosMenuTransition"
-            ) { page ->
-                Column(
+                trailingIcon = if (expandedSection == PhotosPopoverSection.SORT) {
+                    Icons.Rounded.KeyboardArrowUp
+                } else {
+                    Icons.Rounded.KeyboardArrowDown
+                },
+                onClick = {
+                    expandedSection = if (expandedSection == PhotosPopoverSection.SORT) {
+                        PhotosPopoverSection.NONE
+                    } else {
+                        PhotosPopoverSection.SORT
+                    }
+                }
+            )
+
+            if (expandedSection == PhotosPopoverSection.SORT) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    SortOrder.entries.chunked(2).forEach { rowOpts ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            rowOpts.forEach { opt ->
+                                val isSel = filter.sortOrder == opt
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSel) SapphireBlue else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onUpdateFilter { it.copy(sortOrder = opt) }
+                                            expandedSection = PhotosPopoverSection.NONE
+                                        }
+                                ) {
+                                    Text(
+                                        text = when (opt) {
+                                            SortOrder.NEWEST -> "Newest"
+                                            SortOrder.OLDEST -> "Oldest"
+                                            SortOrder.LARGEST -> "Largest"
+                                            SortOrder.NAME_AZ -> "Name A–Z"
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Inline Album / Folder Accordion
+            PopoverActionRow(
+                icon = Icons.Rounded.Folder,
+                label = "Album",
+                valueText = activeFolderName,
+                trailingIcon = if (expandedSection == PhotosPopoverSection.ALBUM) {
+                    Icons.Rounded.KeyboardArrowUp
+                } else {
+                    Icons.Rounded.KeyboardArrowDown
+                },
+                onClick = {
+                    expandedSection = if (expandedSection == PhotosPopoverSection.ALBUM) {
+                        PhotosPopoverSection.NONE
+                    } else {
+                        PhotosPopoverSection.ALBUM
+                    }
+                }
+            )
+
+            if (expandedSection == PhotosPopoverSection.ALBUM) {
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .heightIn(max = 172.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
                 ) {
-                    when (page) {
-                        PhotosMenuPage.ROOT -> {
-                            SectionGroupCard {
-                                SheetMenuRow(
-                                    icon = Icons.Rounded.SelectAll,
-                                    label = "Select Multiple",
-                                    onClick = {
-                                        showOptionsSheet = false
-                                        selectionMode = true
-                                    }
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                SheetMenuRow(
-                                    icon = Icons.Rounded.GridView,
-                                    label = "Grid Columns",
-                                    valueText = gridDensity.label,
-                                    onClick = { menuPage = PhotosMenuPage.COLUMNS }
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                SheetMenuRow(
-                                    icon = Icons.Rounded.Sort,
-                                    label = "Sort Order",
-                                    valueText = filter.sortOrder.label,
-                                    onClick = { menuPage = PhotosMenuPage.SORT }
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                SheetMenuRow(
-                                    icon = Icons.Rounded.FilterList,
-                                    label = "Orientation",
-                                    valueText = filter.orientation.label,
-                                    onClick = { menuPage = PhotosMenuPage.ORIENTATION }
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                SheetMenuRow(
-                                    icon = Icons.Rounded.Folder,
-                                    label = "Album / Folder",
-                                    valueText = activeFolderName,
-                                    onClick = { menuPage = PhotosMenuPage.ALBUM }
-                                )
+                    item {
+                        PopoverActionRow(
+                            icon = Icons.Rounded.PhotoLibrary,
+                            label = "All Media",
+                            valueText = if (filter.folderId == "all") "Active" else null,
+                            iconTint = if (filter.folderId == "all") SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = {
+                                onUpdateFilter { it.copy(folderId = "all") }
+                                expandedSection = PhotosPopoverSection.NONE
+                                showOptionsPopover = false
                             }
-
-                            SectionGroupCard {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onToggleDarkMode() }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                                        contentDescription = null,
-                                        tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(Modifier.width(14.dp))
-                                    Text(
-                                        text = "Dark Theme",
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Switch(checked = darkMode, onCheckedChange = { onToggleDarkMode() })
-                                }
+                        )
+                    }
+                    items(folders, key = { it.id }) { folder ->
+                        val active = filter.folderId == folder.id
+                        PopoverActionRow(
+                            icon = Icons.Rounded.Folder,
+                            label = folder.name,
+                            valueText = if (active) "Active" else null,
+                            iconTint = if (active) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                            onClick = {
+                                onUpdateFilter { it.copy(folderId = folder.id) }
+                                expandedSection = PhotosPopoverSection.NONE
+                                showOptionsPopover = false
                             }
-                        }
-
-                        PhotosMenuPage.COLUMNS -> {
-                            SubMenuHeader("Grid Columns") { menuPage = PhotosMenuPage.ROOT }
-                            SectionGroupCard {
-                                GridDensity.entries.forEachIndexed { idx, opt ->
-                                    if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                    SheetMenuRow(
-                                        icon = Icons.Rounded.GridView,
-                                        label = "${opt.label} (${opt.columns} columns)",
-                                        showChevron = false,
-                                        valueText = if (gridDensity == opt) "Active" else null,
-                                        iconTint = if (gridDensity == opt) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        onClick = {
-                                            viewMode = ViewLayoutMode.GRID
-                                            onSetGridDensity(opt)
-                                            showOptionsSheet = false
-                                            menuPage = PhotosMenuPage.ROOT
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        PhotosMenuPage.SORT -> {
-                            SubMenuHeader("Sort By") { menuPage = PhotosMenuPage.ROOT }
-                            SectionGroupCard {
-                                SortOrder.entries.forEachIndexed { idx, opt ->
-                                    if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                    SheetMenuRow(
-                                        icon = Icons.Rounded.Sort,
-                                        label = opt.label,
-                                        showChevron = false,
-                                        valueText = if (filter.sortOrder == opt) "Active" else null,
-                                        iconTint = if (filter.sortOrder == opt) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        onClick = {
-                                            onUpdateFilter { it.copy(sortOrder = opt) }
-                                            showOptionsSheet = false
-                                            menuPage = PhotosMenuPage.ROOT
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        PhotosMenuPage.ORIENTATION -> {
-                            SubMenuHeader("Orientation Filter") { menuPage = PhotosMenuPage.ROOT }
-                            SectionGroupCard {
-                                OrientationFilter.entries.forEachIndexed { idx, opt ->
-                                    if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                    SheetMenuRow(
-                                        icon = Icons.Rounded.FilterList,
-                                        label = opt.label,
-                                        showChevron = false,
-                                        valueText = if (filter.orientation == opt) "Active" else null,
-                                        iconTint = if (filter.orientation == opt) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        onClick = {
-                                            onUpdateFilter { it.copy(orientation = opt) }
-                                            showOptionsSheet = false
-                                            menuPage = PhotosMenuPage.ROOT
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        PhotosMenuPage.ALBUM -> {
-                            SubMenuHeader("Album / Folder") { menuPage = PhotosMenuPage.ROOT }
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 320.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                            ) {
-                                item {
-                                    SheetMenuRow(
-                                        icon = Icons.Rounded.PhotoLibrary,
-                                        label = "All Albums",
-                                        showChevron = false,
-                                        valueText = if (filter.folderId == "all") "Active" else null,
-                                        onClick = {
-                                            onUpdateFilter { it.copy(folderId = "all") }
-                                            showOptionsSheet = false
-                                            menuPage = PhotosMenuPage.ROOT
-                                        }
-                                    )
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                }
-                                items(folders, key = { it.id }) { folder ->
-                                    SheetMenuRow(
-                                        icon = Icons.Rounded.Folder,
-                                        label = folder.name,
-                                        showChevron = false,
-                                        valueText = if (filter.folderId == folder.id) "Active" else null,
-                                        onClick = {
-                                            onUpdateFilter { it.copy(folderId = folder.id) }
-                                            showOptionsSheet = false
-                                            menuPage = PhotosMenuPage.ROOT
-                                        }
-                                    )
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                                }
-                            }
-                        }
+                        )
                     }
                 }
             }
@@ -1224,24 +1220,6 @@ private fun SelectionDockButton(
             fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.9f else 0.35f)
         )
-    }
-}
-
-@Composable
-private fun SubMenuHeader(title: String, onBack: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TextButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Menu", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.weight(1f))
-        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.weight(1f))
-        Spacer(Modifier.width(58.dp))
     }
 }
 
