@@ -76,6 +76,7 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -116,8 +117,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kromavault.gallery.data.FaceAngleRecord
-import com.kromavault.gallery.data.FaceProfile
+import com.kromavault.gallery.data.AutoFaceBubble
 import com.kromavault.gallery.data.GalleryFilterState
 import com.kromavault.gallery.data.GalleryFolder
 import com.kromavault.gallery.data.GridDensity
@@ -157,8 +157,7 @@ private enum class PhotosPopoverSection {
 fun PhotosScreen(
     items: List<MediaItem>,
     folders: List<GalleryFolder>,
-    faceProfiles: List<FaceProfile>,
-    faceAngles: List<FaceAngleRecord>,
+    autoFaceBubbles: List<AutoFaceBubble>,
     filter: GalleryFilterState,
     gridDensity: GridDensity,
     darkMode: Boolean,
@@ -173,6 +172,8 @@ fun PhotosScreen(
     onSetGridDensity: (GridDensity) -> Unit,
     onToggleDarkMode: () -> Unit,
     onScanGalleryFaces: () -> Unit,
+    onPromoteClusterToProfile: (clusterId: String, name: String) -> String?,
+    onOpenPersonEveryAngle: (profileId: String) -> Unit,
     onOpenViewer: (MediaItem) -> Unit,
     onEditItem: (MediaItem) -> Unit,
     onMakeFaceMask: (MediaItem) -> Unit,
@@ -200,6 +201,14 @@ fun PhotosScreen(
     var showSelectionMoreSheet by remember { mutableStateOf(false) }
     var showMoveSheet by remember { mutableStateOf(false) }
     var showSelectedDetailsSheet by remember { mutableStateOf(false) }
+    var namingBubble by remember { mutableStateOf<AutoFaceBubble?>(null) }
+    var bubbleNameDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(showSearch) {
+        if (showSearch && permissionStatus.hasAnyVisual && !isScanningFaces) {
+            onScanGalleryFaces()
+        }
+    }
 
     var densityBadgeText by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(densityBadgeText) {
@@ -439,111 +448,224 @@ fun PhotosScreen(
                 }
             }
 
-            // Face Bubbles Search + "Only Person" Solo Filter Strip
+            // Google Photos Style Automatic People / Face Bubbles Search + "Only Person" Solo Filter
             val showFaceSearchStrip = showSearch ||
                 filter.query.isNotEmpty() ||
                 filter.typeTab == MediaTypeTab.HAS_FACES ||
                 filter.selectedFaceProfileId != null ||
                 filter.onlySinglePerson
 
+            val selectedBubble = remember(autoFaceBubbles, filter.selectedFaceProfileId) {
+                val bid = filter.selectedFaceProfileId ?: return@remember null
+                autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
+            }
+
             AnimatedVisibility(visible = showFaceSearchStrip && permissionStatus.hasAnyVisual) {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 4.dp)
                 ) {
-                    // Only Person (Solo) Toggle Chip
-                    item(key = "only_person") {
-                        val active = filter.onlySinglePerson
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "People",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        if (isScanningFaces) {
+                            CircularProgressIndicator(
+                                color = SapphireLight,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Finding ${faceScanProgress.first}/${faceScanProgress.second}",
+                                fontSize = 11.sp,
+                                color = SapphireLight,
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Text(
+                                text = if (autoFaceBubbles.isEmpty()) "No faces yet" else "${autoFaceBubbles.size} found",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        // Only Person (Solo 1-Person Photos) Toggle Chip
+                        val soloActive = filter.onlySinglePerson
                         Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = if (active) SapphireBlue else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = CircleShape,
+                            color = if (soloActive) SapphireBlue else MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
+                                .clip(CircleShape)
                                 .clickable {
                                     onUpdateFilter { it.copy(onlySinglePerson = !it.onlySinglePerson) }
-                                    if (!active) onScanGalleryFaces()
+                                    if (!soloActive && !isScanningFaces) onScanGalleryFaces()
                                 }
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
                                     Icons.Rounded.Person,
                                     contentDescription = null,
-                                    tint = if (active) Color.White else SapphireLight,
-                                    modifier = Modifier.size(16.dp)
+                                    tint = if (soloActive) Color.White else SapphireLight,
+                                    modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = "Only Person",
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+                                    color = if (soloActive) Color.White else MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
                     }
 
-                    // Scan Faces Status / Trigger Chip
-                    item(key = "scan_faces") {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable(enabled = !isScanningFaces) { onScanGalleryFaces() }
+                    if (autoFaceBubbles.isEmpty()) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (isScanningFaces) {
-                                    CircularProgressIndicator(
-                                        color = SapphireLight,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                            items(4) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Face,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(4.dp))
                                     Text(
-                                        text = "${faceScanProgress.first}/${faceScanProgress.second}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = SapphireLight
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Rounded.Face,
-                                        contentDescription = null,
-                                        tint = SapphireLight,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "Index Faces",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium
+                                        text = if (isScanningFaces) "Scanning" else "Person",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                                     )
                                 }
                             }
                         }
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            items(autoFaceBubbles, key = { it.clusterId }) { bubble ->
+                                val active = filter.selectedFaceProfileId == bubble.clusterId ||
+                                    (bubble.linkedProfileId != null && filter.selectedFaceProfileId == bubble.linkedProfileId)
+                                FaceBubbleAvatar(
+                                    bubble = bubble,
+                                    selected = active,
+                                    onClick = {
+                                        onUpdateFilter {
+                                            it.copy(
+                                                selectedFaceProfileId = if (active) null else bubble.clusterId
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
                     }
 
-                    // Face Bubbles for Search by Face
-                    items(faceProfiles, key = { it.id }) { prof ->
-                        val active = filter.selectedFaceProfileId == prof.id
-                        FaceBubbleAvatar(
-                            profile = prof,
-                            angles = faceAngles,
-                            selected = active,
-                            onClick = {
-                                onUpdateFilter {
-                                    it.copy(
-                                        selectedFaceProfileId = if (active) null else prof.id
-                                    )
+                    // Active Face Bubble Smart Actions (Name + Every-Angle Masks)
+                    if (selectedBubble != null) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = SapphireBlue.copy(alpha = 0.12f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${selectedBubble.label} · ${selectedBubble.photoCount} photo(s)",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (selectedBubble.linkedProfileId == null) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                bubbleNameDraft = ""
+                                                namingBubble = selectedBubble
+                                            }
+                                    ) {
+                                        Text(
+                                            text = "Name",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = SapphireBlue,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            val pid = selectedBubble.linkedProfileId
+                                                ?: onPromoteClusterToProfile(selectedBubble.clusterId, selectedBubble.label)
+                                            if (pid != null) onOpenPersonEveryAngle(pid)
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Every-Angle Masks",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onUpdateFilter { it.copy(selectedFaceProfileId = null) } },
+                                    modifier = Modifier.size(26.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Clear face filter", modifier = Modifier.size(15.dp))
                                 }
                             }
-                        )
+                        }
                     }
                 }
             }
@@ -577,7 +699,7 @@ fun PhotosScreen(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Grant storage access so Kroma Vault can display your device photos, videos, albums, and create Best Shots reels offline.",
+                                text = "Grant storage access so SmritiNilay can display your device photos, videos, albums, and create Best Shots reels offline.",
                                 fontSize = 13.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1366,6 +1488,36 @@ fun PhotosScreen(
             onSaveZip = { onSaveZip(selectedItems) },
             onShare = { onShareItems(selectedItems) },
             onNotify = onNotify
+        )
+    }
+
+    namingBubble?.let { target ->
+        AlertDialog(
+            onDismissRequest = { namingBubble = null },
+            title = { Text("Name This Person") },
+            text = {
+                OutlinedTextField(
+                    value = bubbleNameDraft,
+                    onValueChange = { bubbleNameDraft = it },
+                    label = { Text("Person Name") },
+                    placeholder = { Text(target.label) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val finalName = bubbleNameDraft.trim().ifEmpty { target.label }
+                        onPromoteClusterToProfile(target.clusterId, finalName)
+                        namingBubble = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue)
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { namingBubble = null }) { Text("Cancel") }
+            }
         )
     }
 }

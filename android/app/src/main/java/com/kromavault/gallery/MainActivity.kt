@@ -103,6 +103,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
 
     val store by vm.store.collectAsState()
     val allMedia by vm.allMedia.collectAsState()
+    val autoFaceBubbles by vm.autoFaceBubbles.collectAsState()
     val visibleGalleryMedia by vm.visibleGalleryMedia.collectAsState()
     val vaultedMedia by vm.vaultedMedia.collectAsState()
     val folders by vm.folders.collectAsState()
@@ -144,6 +145,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
     var reelInitialClips by remember { mutableStateOf<List<MediaItem>?>(null) }
     var cutoutState by remember { mutableStateOf<CutoutLaunchState?>(null) }
     var pendingMaskPhoto by remember { mutableStateOf<MediaItem?>(null) }
+    var pendingTargetProfileId by remember { mutableStateOf<String?>(null) }
 
     val audioTracks = remember(allMedia) {
         allMedia.filter { it.kind == MediaKind.AUDIO }
@@ -214,8 +216,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
                         MainTab.PHOTOS -> PhotosScreen(
                             items = visibleGalleryMedia,
                             folders = folders,
-                            faceProfiles = store.faceProfiles,
-                            faceAngles = store.faceAngles,
+                            autoFaceBubbles = autoFaceBubbles,
                             filter = filter,
                             gridDensity = store.gridDensity,
                             darkMode = store.darkMode,
@@ -238,6 +239,13 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             onSetGridDensity = { vm.setGridDensity(it) },
                             onToggleDarkMode = { vm.toggleDarkMode() },
                             onScanGalleryFaces = { vm.scanGalleryFaces() },
+                            onPromoteClusterToProfile = { cid, name ->
+                                vm.promoteClusterToProfile(cid, name)
+                            },
+                            onOpenPersonEveryAngle = { pid ->
+                                pendingTargetProfileId = pid
+                                scope.launch { pagerState.animateScrollToPage(MainTab.FACES.ordinal) }
+                            },
                             onOpenViewer = { item ->
                                 viewerItems = visibleGalleryMedia
                                 viewerInitialId = item.id
@@ -292,6 +300,8 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             darkMode = store.darkMode,
                             initialPickedPhotoForMask = pendingMaskPhoto,
                             onConsumeInitialPickedPhoto = { pendingMaskPhoto = null },
+                            initialTargetProfileId = pendingTargetProfileId,
+                            onConsumeInitialTargetProfileId = { pendingTargetProfileId = null },
                             onToggleDarkMode = { vm.toggleDarkMode() },
                             onCreateProfile = { name, notes -> vm.createFaceProfile(name, notes) },
                             onRenameProfile = { id, name -> vm.renameFaceProfile(id, name) },

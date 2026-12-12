@@ -174,7 +174,7 @@ export type SlideshowAnimation =
   | 'flip3d'
   | 'iriszoom';
 
-export type MainTab = 'photos' | 'folders' | 'faces' | 'vault' | 'github';
+export type MainTab = 'photos' | 'folders' | 'faces' | 'vault' | 'github' | 'brand';
 
 export type ViewLayoutMode = 'grid' | 'list';
 

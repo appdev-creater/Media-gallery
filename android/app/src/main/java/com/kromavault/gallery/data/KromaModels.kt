@@ -197,6 +197,18 @@ data class FaceAngleRecord(
 )
 
 @Immutable
+data class AutoFaceBubble(
+    val clusterId: String,
+    val label: String,
+    val linkedProfileId: String?,
+    val anchorMediaId: String?,
+    val thumbPath: String?,
+    val signature: List<Float>,
+    val mediaIds: Set<String>,
+    val photoCount: Int
+)
+
+@Immutable
 data class ReelClip(
     val id: String,
     val media: MediaItem,

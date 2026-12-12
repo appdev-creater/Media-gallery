@@ -73,10 +73,13 @@ import { AndroidExportModal } from "./components/AndroidExportModal";
 import { MediaDetailsModal } from "./components/MediaDetailsModal";
 import { PWAInstallButton } from "./components/PWAInstallButton";
 import { GitHubAuthState, GitHubSyncView } from "./components/GitHubSyncView";
+import { BrandIconStudioView } from "./components/BrandIconStudioView";
 
 export default function App() {
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<MainTab>("photos");
+  const [activeTab, setActiveTab] = useState<MainTab>(() =>
+    isAndroidNativeApp() ? "photos" : "brand"
+  );
   const [darkMode, setDarkMode] = useState(true);
 
   const [media, setMedia] = useState<MediaItem[]>([]);
@@ -1002,7 +1005,7 @@ export default function App() {
             }}
             className="text-base font-bold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0 md:text-lg"
           >
-            Kroma Vault
+            SmritiNilay
           </button>
 
           {/* Zone 2: Clean Single-Line Nav Links */}
@@ -1311,6 +1314,15 @@ export default function App() {
                 onNotify={showToast}
               />
             )}
+
+            {!isAndroidApp && activeTab === "brand" && (
+              <BrandIconStudioView
+                onConfirmSelection={(name, icon) => {
+                  showToast("info", `Selected ${name.roman} (${name.devanagari}) with ${icon.title}`);
+                }}
+                onOpenGallery={() => switchTab("photos")}
+              />
+            )}
           </motion.div>
         )}
       </main>
@@ -1320,11 +1332,20 @@ export default function App() {
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 text-xs text-zinc-500 dark:text-zinc-400">
           <span>
             {isAndroidApp
-              ? "Kroma Vault · Device Gallery & Face Studio"
-              : "Kroma Vault · Offline IndexedDB Storage · 65% Hardness Face Cutout Studio"}
+              ? "SmritiNilay · Device Gallery & Face Studio"
+              : "SmritiNilay · Offline IndexedDB Storage · 65% Hardness Face Cutout Studio"}
           </span>
           <div className="flex items-center gap-4">
             <PWAInstallButton compact />
+            {!isAndroidApp && (
+              <button
+                type="button"
+                onClick={() => switchTab("brand")}
+                className="hover:text-zinc-900 dark:hover:text-white"
+              >
+                Name & Dynamic Icons
+              </button>
+            )}
             {!isAndroidApp && (
               <button
                 type="button"

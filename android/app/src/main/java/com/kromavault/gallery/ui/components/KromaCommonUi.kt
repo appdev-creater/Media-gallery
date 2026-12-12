@@ -88,8 +88,7 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
-import com.kromavault.gallery.data.FaceAngleRecord
-import com.kromavault.gallery.data.FaceProfile
+import com.kromavault.gallery.data.AutoFaceBubble
 import com.kromavault.gallery.data.ImageFilterEngine
 import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.MediaKind
@@ -796,7 +795,7 @@ fun SelectedDetailsBottomSheet(
                             items.forEach { appendLine("• ${it.title}.${it.fileExtension} (${formatBytes(it.sizeBytes)})") }
                         }
                         val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cb.setPrimaryClip(ClipData.newPlainText("Kroma Vault Summary", summary))
+                        cb.setPrimaryClip(ClipData.newPlainText("SmritiNilay Summary", summary))
                         onNotify("Copied info to clipboard")
                     },
                     shape = RoundedCornerShape(12.dp),
@@ -842,53 +841,73 @@ fun SelectedDetailsBottomSheet(
 
 @Composable
 fun FaceBubbleAvatar(
-    profile: FaceProfile,
-    angles: List<FaceAngleRecord>,
+    bubble: AutoFaceBubble,
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    val thumb = remember(profile.id, angles) {
-        angles.firstOrNull { it.profileId == profile.id }
-    }
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .width(62.dp)
+            .width(68.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 3.dp)
     ) {
         Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .background(if (selected) SapphireBlue.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant)
-                .border(
-                    width = if (selected) 2.5.dp else 1.dp,
-                    color = if (selected) SapphireLight else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                    shape = CircleShape
-                ),
+            modifier = Modifier.size(58.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (thumb != null && File(thumb.cutoutFilePath).exists()) {
-                AsyncImage(
-                    model = File(thumb.cutoutFilePath),
-                    contentDescription = profile.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Icon(
-                    Icons.Rounded.Face,
-                    contentDescription = profile.name,
-                    tint = if (selected) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(22.dp)
-                )
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) SapphireBlue.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant)
+                    .border(
+                        width = if (selected) 2.5.dp else 1.dp,
+                        color = if (selected) SapphireLight else MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                val path = bubble.thumbPath
+                if (path != null && File(path).exists()) {
+                    AsyncImage(
+                        model = File(path),
+                        contentDescription = bubble.label,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        Icons.Rounded.Face,
+                        contentDescription = bubble.label,
+                        tint = if (selected) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+
+            if (bubble.photoCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = if (selected) SapphireBlue else MaterialTheme.colorScheme.surface,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) {
+                    Text(
+                        text = bubble.photoCount.toString(),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
             }
         }
         Spacer(Modifier.height(3.dp))
         Text(
-            text = profile.name,
+            text = bubble.label,
             fontSize = 10.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             color = if (selected) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,

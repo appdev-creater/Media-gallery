@@ -69,7 +69,7 @@ object MediaExportHelper {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                     put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/KromaVault")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/SmritiNilay")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
@@ -85,7 +85,7 @@ object MediaExportHelper {
                 @Suppress("DEPRECATION")
                 val dir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
-                    "KromaVault"
+                    "SmritiNilay"
                 )
                 if (!dir.exists()) dir.mkdirs()
                 val outFile = File(dir, safeName)
@@ -111,7 +111,7 @@ object MediaExportHelper {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                     put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/KromaVault")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/SmritiNilay")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -124,12 +124,12 @@ object MediaExportHelper {
                 @Suppress("DEPRECATION")
                 val dir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    "KromaVault"
+                    "SmritiNilay"
                 )
                 if (!dir.exists()) dir.mkdirs()
                 FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
             }
-            Toast.makeText(context, "Saved to Downloads/KromaVault/$safeName", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Saved to Downloads/SmritiNilay/$safeName", Toast.LENGTH_SHORT).show()
             true
         } catch (_: Exception) {
             false
@@ -164,7 +164,7 @@ object MediaExportHelper {
     fun exportMediaZipToDownloads(
         context: Context,
         items: List<MediaItem>,
-        zipName: String = "KromaVault_Selection_${System.currentTimeMillis()}.zip"
+        zipName: String = "SmritiNilay_Selection_${System.currentTimeMillis()}.zip"
     ): Boolean {
         if (items.isEmpty()) return false
         return try {

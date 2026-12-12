@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.kromavault.gallery.data.AutoFaceBubble
 import com.kromavault.gallery.data.DetectedFaceData
 import com.kromavault.gallery.data.DeviceMediaScanner
 import com.kromavault.gallery.data.FaceAngleRecord
@@ -65,6 +66,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val _faceScanProgress = MutableStateFlow(0 to 0)
     val faceScanProgress: StateFlow<Pair<Int, Int>> = _faceScanProgress
 
+    private val scannedNoFaceIds = mutableSetOf<String>()
+
     private val _rawMedia = MutableStateFlow<List<MediaItem>>(emptyList())
     private val _store = MutableStateFlow(repo.loadStore())
     val store: StateFlow<PersistedStoreState> = _store
@@ -92,16 +95,31 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val visibleGalleryMedia: StateFlow<List<MediaItem>> = combine(allMedia, _filter, _store) { items, flt, st ->
+    val autoFaceBubbles: StateFlow<List<AutoFaceBubble>> = combine(allMedia, _store) { items, st ->
+        buildAutoFaceBubbles(items, st)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val visibleGalleryMedia: StateFlow<List<MediaItem>> = combine(
+        allMedia,
+        _filter,
+        _store,
+        autoFaceBubbles
+    ) { items, flt, st, bubbles ->
         val q = flt.query.trim().lowercase()
         val nonVaulted = items.filter { !it.isVaulted }
+        val selectedBubble = flt.selectedFaceProfileId?.let { bid ->
+            bubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
+        }
         val targetProfile = flt.selectedFaceProfileId?.let { pid ->
-            st.faceProfiles.find { it.id == pid }
+            st.faceProfiles.find { it.id == pid || it.id == selectedBubble?.linkedProfileId }
         }
         val targetSourceIds = if (flt.selectedFaceProfileId != null) {
             buildSet {
+                selectedBubble?.mediaIds?.let { addAll(it) }
                 targetProfile?.anchorMediaId?.let { add(it) }
-                st.faceAngles.filter { it.profileId == flt.selectedFaceProfileId }.forEach { add(it.sourceMediaId) }
+                targetProfile?.id?.let { tpid ->
+                    st.faceAngles.filter { it.profileId == tpid }.forEach { add(it.sourceMediaId) }
+                }
             }
         } else {
             emptySet()
@@ -125,9 +143,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             if (flt.selectedFaceProfileId != null) {
                 if (item.kind != MediaKind.PHOTO) return@filter false
                 val linkedDirect = targetSourceIds.contains(item.id)
-                val sig = targetProfile?.signature.orEmpty()
-                val matchedByFace = sig.isNotEmpty() && item.detectedFaces.any { face ->
-                    FaceDetectorNative.faceSimilarity(face.signature, sig) >= 0.78f
+                val sig = targetProfile?.signature?.takeIf { it.size == 24 }
+                    ?: selectedBubble?.signature.orEmpty()
+                val matchedByFace = sig.size == 24 && item.detectedFaces.any { face ->
+                    FaceDetectorNative.faceSimilarity(face.signature, sig) >= 0.74f
                 }
                 if (!linkedDirect && !matchedByFace) return@filter false
             }
@@ -202,7 +221,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshPermissionsAndMedia() {
         val ctx = getApplication<Application>()
-        _permissionStatus.value = DeviceMediaScanner.getPermissionStatus(ctx)
+        val perms = DeviceMediaScanner.getPermissionStatus(ctx)
+        _permissionStatus.value = perms
         viewModelScope.launch {
             _isLoadingMedia.value = true
             val scanned = withContext(Dispatchers.IO) {
@@ -210,6 +230,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
             _rawMedia.value = scanned
             _isLoadingMedia.value = false
+            if (perms.hasAnyVisual && scanned.isNotEmpty()) {
+                scanGalleryFaces(maxPhotos = 60, silent = true)
+            }
         }
     }
 
@@ -370,13 +393,40 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun promoteClusterToProfile(clusterId: String, name: String): String? {
+        val clean = name.trim()
+        if (clean.isEmpty()) return null
+        val bubble = autoFaceBubbles.value.find { it.clusterId == clusterId }
+        if (bubble?.linkedProfileId != null) {
+            renameFaceProfile(bubble.linkedProfileId, clean)
+            return bubble.linkedProfileId
+        }
+        val pid = "person_${UUID.randomUUID()}"
+        val profile = FaceProfile(
+            id = pid,
+            name = clean,
+            notes = "",
+            createdAtMs = System.currentTimeMillis(),
+            anchorMediaId = bubble?.anchorMediaId,
+            signature = bubble?.signature.orEmpty()
+        )
+        updateStore { st ->
+            st.copy(faceProfiles = listOf(profile) + st.faceProfiles)
+        }
+        if (_filter.value.selectedFaceProfileId == clusterId) {
+            _filter.value = _filter.value.copy(selectedFaceProfileId = pid)
+        }
+        showToast("Saved \"$clean\"")
+        return pid
+    }
+
     suspend fun detectFacesForItem(item: MediaItem): List<DetectedFaceData> {
-        if (item.detectedFaces.isNotEmpty() && item.detectedFaces.all { it.signature.isNotEmpty() }) {
+        if (item.detectedFaces.isNotEmpty() && item.detectedFaces.all { it.signature.size == 24 }) {
             return item.detectedFaces
         }
         val ctx = getApplication<Application>()
         val detected = withContext(Dispatchers.IO) {
-            FaceDetectorNative.detectFaces(ctx, item.uriString)
+            FaceDetectorNative.detectFaces(ctx, item.uriString, mediaIdForThumbCache = item.id)
         }
         if (detected.isNotEmpty()) {
             updateStore { st ->
@@ -386,19 +436,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         return detected
     }
 
-    fun scanGalleryFaces(maxPhotos: Int = 120) {
+    fun scanGalleryFaces(maxPhotos: Int = 90, silent: Boolean = true) {
         if (_isScanningFaces.value) return
         val ctx = getApplication<Application>()
         viewModelScope.launch {
             val candidates = allMedia.value
-                .filter {
-                    it.kind == MediaKind.PHOTO &&
-                        !it.isVaulted &&
-                        (it.detectedFaces.isEmpty() || it.detectedFaces.any { f -> f.signature.isEmpty() })
+                .filter { item ->
+                    item.kind == MediaKind.PHOTO &&
+                        !item.isVaulted &&
+                        !scannedNoFaceIds.contains(item.id) &&
+                        (item.detectedFaces.isEmpty() || item.detectedFaces.any { f -> f.signature.size != 24 })
                 }
                 .take(maxPhotos)
             if (candidates.isEmpty()) {
-                showToast("All gallery photos are already face-indexed")
+                if (!silent) showToast("All gallery photos are face-indexed")
                 return@launch
             }
             _isScanningFaces.value = true
@@ -407,13 +458,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 candidates.forEachIndexed { idx, item ->
                     val detected = withContext(Dispatchers.IO) {
-                        FaceDetectorNative.detectFaces(ctx, item.uriString)
+                        FaceDetectorNative.detectFaces(ctx, item.uriString, mediaIdForThumbCache = item.id)
                     }
                     if (detected.isNotEmpty()) {
                         batch[item.id] = detected
+                    } else {
+                        scannedNoFaceIds.add(item.id)
                     }
                     _faceScanProgress.value = (idx + 1) to candidates.size
-                    if (batch.size >= 6) {
+                    if (batch.size >= 3) {
                         val flush = batch.toMap()
                         batch.clear()
                         updateStore { st -> st.copy(facesMap = st.facesMap + flush) }
@@ -423,11 +476,122 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     val flush = batch.toMap()
                     updateStore { st -> st.copy(facesMap = st.facesMap + flush) }
                 }
-                showToast("Indexed faces across ${candidates.size} photos")
+                if (!silent) {
+                    showToast("Updated people across ${candidates.size} photos")
+                }
             } finally {
                 _isScanningFaces.value = false
             }
         }
+    }
+
+    private fun buildAutoFaceBubbles(
+        items: List<MediaItem>,
+        st: PersistedStoreState
+    ): List<AutoFaceBubble> {
+        val ctx = getApplication<Application>()
+        val thumbDir = File(ctx.cacheDir, "face_thumbs")
+
+        class MutableCluster(
+            val clusterId: String,
+            val label: String,
+            val linkedProfileId: String?,
+            var anchorMediaId: String?,
+            var thumbPath: String?,
+            var thumbFrontScore: Int,
+            var signature: List<Float>,
+            val mediaIds: MutableSet<String>
+        )
+
+        val clusters = mutableListOf<MutableCluster>()
+
+        // 1. Seed clusters from saved named profiles
+        st.faceProfiles.forEach { prof ->
+            val savedCutout = st.faceAngles.firstOrNull {
+                it.profileId == prof.id && File(it.cutoutFilePath).exists()
+            }?.cutoutFilePath
+            val initialMedia = buildSet {
+                prof.anchorMediaId?.let { add(it) }
+                st.faceAngles.filter { it.profileId == prof.id }.forEach { add(it.sourceMediaId) }
+            }.toMutableSet()
+            clusters += MutableCluster(
+                clusterId = prof.id,
+                label = prof.name,
+                linkedProfileId = prof.id,
+                anchorMediaId = prof.anchorMediaId,
+                thumbPath = savedCutout,
+                thumbFrontScore = if (savedCutout != null) 999 else -1,
+                signature = prof.signature,
+                mediaIds = initialMedia
+            )
+        }
+
+        // 2. Group detected faces across photos automatically (Google Photos People bubbles style)
+        val photosWithFaces = items
+            .filter { !it.isVaulted && it.kind == MediaKind.PHOTO && it.detectedFaces.isNotEmpty() }
+            .sortedByDescending { it.createdAtMs }
+
+        var unnamedIndex = 1
+        for (item in photosWithFaces) {
+            val isSingleFace = item.detectedFaces.size == 1
+            for (face in item.detectedFaces) {
+                if (face.signature.size != 24) continue
+                if (!isSingleFace && face.boundingBox.width < 45) continue
+
+                val candidateThumb = File(thumbDir, "${item.id}_${face.id}.jpg")
+                    .takeIf { it.exists() && it.length() > 100L }
+                    ?.absolutePath
+                val frontScore = (100 - kotlin.math.abs(face.yawDeg) - kotlin.math.abs(face.pitchDeg)) +
+                    if (isSingleFace) 40 else 0
+
+                val bestMatch = clusters
+                    .filter { it.signature.size == 24 }
+                    .map { cl -> cl to FaceDetectorNative.faceSimilarity(face.signature, cl.signature) }
+                    .filter { it.second >= 0.74f }
+                    .maxByOrNull { it.second }
+                    ?.first
+
+                if (bestMatch != null) {
+                    bestMatch.mediaIds.add(item.id)
+                    if (bestMatch.anchorMediaId == null) bestMatch.anchorMediaId = item.id
+                    if (candidateThumb != null && (bestMatch.thumbPath == null || (bestMatch.linkedProfileId == null && frontScore > bestMatch.thumbFrontScore))) {
+                        bestMatch.thumbPath = candidateThumb
+                        bestMatch.thumbFrontScore = frontScore
+                    }
+                } else {
+                    val autoId = "cluster_${item.id}_${face.id}"
+                    clusters += MutableCluster(
+                        clusterId = autoId,
+                        label = "Person ${unnamedIndex++}",
+                        linkedProfileId = null,
+                        anchorMediaId = item.id,
+                        thumbPath = candidateThumb,
+                        thumbFrontScore = frontScore,
+                        signature = face.signature,
+                        mediaIds = mutableSetOf(item.id)
+                    )
+                }
+            }
+        }
+
+        return clusters
+            .filter { it.linkedProfileId != null || it.mediaIds.isNotEmpty() }
+            .sortedWith(
+                compareByDescending<MutableCluster> { it.linkedProfileId != null }
+                    .thenByDescending { it.mediaIds.size }
+            )
+            .map { cl ->
+                AutoFaceBubble(
+                    clusterId = cl.clusterId,
+                    label = cl.label,
+                    linkedProfileId = cl.linkedProfileId,
+                    anchorMediaId = cl.anchorMediaId,
+                    thumbPath = cl.thumbPath,
+                    signature = cl.signature,
+                    mediaIds = cl.mediaIds.toSet(),
+                    photoCount = cl.mediaIds.size
+                )
+            }
     }
 
     fun saveFaceAngleCutout(
@@ -525,13 +689,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
         val photos = allMedia.value.filter { it.kind == MediaKind.PHOTO && !it.isVaulted }
         val toScan = photos
-            .filter { it.detectedFaces.isEmpty() || it.detectedFaces.any { f -> f.signature.isEmpty() } }
+            .filter { it.detectedFaces.isEmpty() || it.detectedFaces.any { f -> f.signature.size != 24 } }
             .take(scanUnscannedLimit)
         if (toScan.isNotEmpty()) {
             val scannedBatch = mutableMapOf<String, List<DetectedFaceData>>()
             toScan.forEachIndexed { idx, item ->
                 val detected = withContext(Dispatchers.IO) {
-                    FaceDetectorNative.detectFaces(ctx, item.uriString)
+                    FaceDetectorNative.detectFaces(ctx, item.uriString, mediaIdForThumbCache = item.id)
                 }
                 if (detected.isNotEmpty()) scannedBatch[item.id] = detected
                 onProgress(idx + 1, toScan.size)
@@ -548,10 +712,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             if (faces.isEmpty()) continue
             val isSolo = faces.size == 1
             val isAnchor = item.id == profile.anchorMediaId || existingAngles.any { it.sourceMediaId == item.id }
-            val bestMatch = if (refSig.isNotEmpty()) {
+            val bestMatch = if (refSig.size == 24) {
                 faces.mapNotNull { f ->
                     val sim = FaceDetectorNative.faceSimilarity(f.signature, refSig)
-                    if (sim >= 0.76f || isAnchor) f to sim else null
+                    if (sim >= 0.73f || isAnchor) f to sim else null
                 }.maxByOrNull { it.second }
             } else if (isAnchor) {
                 faces.firstOrNull()?.let { it to 1f }

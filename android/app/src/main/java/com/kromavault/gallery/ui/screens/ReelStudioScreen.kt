@@ -659,7 +659,7 @@ fun ReelStudioScreen(
                                     }
                                     exportedFile = outFile
                                     onExportSaved()
-                                    onNotify("Saved MP4 Reel to Movies/KromaVault & Gallery!")
+                                    onNotify("Saved MP4 Reel to Movies/SmritiNilay & Gallery!")
                                 } else {
                                     onNotify("Could not export MP4 on this device")
                                 }

@@ -114,6 +114,8 @@ fun FacesScreen(
     darkMode: Boolean,
     initialPickedPhotoForMask: MediaItem? = null,
     onConsumeInitialPickedPhoto: () -> Unit = {},
+    initialTargetProfileId: String? = null,
+    onConsumeInitialTargetProfileId: () -> Unit = {},
     onToggleDarkMode: () -> Unit,
     onCreateProfile: (String, String) -> Unit,
     onRenameProfile: (String, String) -> Unit,
@@ -185,6 +187,12 @@ fun FacesScreen(
         val target = initialPickedPhotoForMask ?: return@LaunchedEffect
         onConsumeInitialPickedPhoto()
         startPickFaceOnPhoto(target, selectedProfileId)
+    }
+
+    LaunchedEffect(initialTargetProfileId) {
+        val targetId = initialTargetProfileId ?: return@LaunchedEffect
+        selectedProfileId = targetId
+        onConsumeInitialTargetProfileId()
     }
 
     val selectedProfile = remember(profiles, selectedProfileId) {
@@ -732,7 +740,7 @@ fun FacesScreen(
                         context,
                         profiles,
                         angles,
-                        "KromaVault_Faces_${System.currentTimeMillis()}.zip"
+                        "SmritiNilay_Faces_${System.currentTimeMillis()}.zip"
                     )
                 }
             )

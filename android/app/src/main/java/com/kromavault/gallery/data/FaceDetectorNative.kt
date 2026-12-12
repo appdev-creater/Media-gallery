@@ -33,12 +33,27 @@ data class BrushStroke(
 
 object FaceDetectorNative {
 
-    suspend fun detectFaces(context: Context, uriString: String): List<DetectedFaceData> {
+    suspend fun detectFaces(
+        context: Context,
+        uriString: String,
+        mediaIdForThumbCache: String? = null
+    ): List<DetectedFaceData> {
         val bitmap = ImageFilterEngine.loadDecodedBitmap(context, uriString, 1400)
             ?: return emptyList()
 
         return try {
-            detectFacesInBitmap(bitmap)
+            val faces = detectFacesInBitmap(bitmap)
+            if (mediaIdForThumbCache != null && faces.isNotEmpty()) {
+                faces.forEach { face ->
+                    saveFaceThumbFromBitmap(
+                        context = context,
+                        full = bitmap,
+                        boundingBox = face.boundingBox,
+                        cacheKey = "${mediaIdForThumbCache}_${face.id}"
+                    )
+                }
+            }
+            faces
         } finally {
             bitmap.recycle()
         }
@@ -104,7 +119,7 @@ object FaceDetectorNative {
                             }
                         }
 
-                        val sig = computeGeometricSignature(face, box.width().toFloat(), box.height().toFloat())
+                        val sig = computeFaceSignature(face, bitmap, box)
 
                         DetectedFaceData(
                             id = "face_${idx + 1}_${nx}_${ny}",
@@ -294,6 +309,67 @@ object FaceDetectorNative {
             ?.first
     }
 
+    fun ensureFaceThumbCache(
+        context: Context,
+        uriString: String,
+        boundingBox: NormalizedRect,
+        cacheKey: String
+    ): String? {
+        val dir = File(context.cacheDir, "face_thumbs")
+        if (!dir.exists()) dir.mkdirs()
+        val outFile = File(dir, "$cacheKey.jpg")
+        if (outFile.exists() && outFile.length() > 100L) {
+            return outFile.absolutePath
+        }
+        val full = ImageFilterEngine.loadDecodedBitmap(context, uriString, 900) ?: return null
+        return try {
+            saveFaceThumbFromBitmap(context, full, boundingBox, cacheKey)
+        } finally {
+            full.recycle()
+        }
+    }
+
+    private fun saveFaceThumbFromBitmap(
+        context: Context,
+        full: Bitmap,
+        boundingBox: NormalizedRect,
+        cacheKey: String
+    ): String? {
+        val dir = File(context.cacheDir, "face_thumbs")
+        if (!dir.exists()) dir.mkdirs()
+        val outFile = File(dir, "$cacheKey.jpg")
+        if (outFile.exists() && outFile.length() > 100L) {
+            return outFile.absolutePath
+        }
+        return try {
+            val w = full.width.coerceAtLeast(1)
+            val h = full.height.coerceAtLeast(1)
+            val padX = (boundingBox.width * 0.24f).roundToInt()
+            val padY = (boundingBox.height * 0.28f).roundToInt()
+            val nx1 = max(0, boundingBox.x - padX)
+            val ny1 = max(0, boundingBox.y - padY)
+            val nx2 = min(1000, boundingBox.x + boundingBox.width + padX)
+            val ny2 = min(1000, boundingBox.y + boundingBox.height + (padY * 0.7f).roundToInt())
+
+            val px = ((nx1 / 1000f) * w).roundToInt().coerceIn(0, max(0, w - 1))
+            val py = ((ny1 / 1000f) * h).roundToInt().coerceIn(0, max(0, h - 1))
+            val pw = (((nx2 - nx1) / 1000f) * w).roundToInt().coerceIn(1, w - px)
+            val ph = (((ny2 - ny1) / 1000f) * h).roundToInt().coerceIn(1, h - py)
+
+            val cropped = Bitmap.createBitmap(full, px, py, pw, ph)
+            val side = 180
+            val scaled = Bitmap.createScaledBitmap(cropped, side, side, true)
+            if (scaled !== cropped) cropped.recycle()
+            FileOutputStream(outFile).use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            }
+            scaled.recycle()
+            outFile.absolutePath
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun faceSimilarity(sigA: List<Float>, sigB: List<Float>): Float {
         if (sigA.isEmpty() || sigB.isEmpty() || sigA.size != sigB.size) return 0f
         var dot = 0f
@@ -308,10 +384,17 @@ object FaceDetectorNative {
         }
         val denom = sqrt(normA) * sqrt(normB)
         if (denom <= 1e-5f) return 0f
-        return (dot / denom).coerceIn(0f, 1f)
+        val cos = (dot / denom).coerceIn(-1f, 1f)
+        return ((cos + 1f) * 0.5f).coerceIn(0f, 1f)
     }
 
-    private fun computeGeometricSignature(face: Face, boxW: Float, boxH: Float): List<Float> {
+    private fun computeFaceSignature(
+        face: Face,
+        bitmap: Bitmap,
+        box: android.graphics.Rect
+    ): List<Float> {
+        val boxW = box.width().toFloat().coerceAtLeast(1f)
+        val boxH = box.height().toFloat().coerceAtLeast(1f)
         val scale = max(1f, hypot(boxW.toDouble(), boxH.toDouble()).toFloat())
         val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
         val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
@@ -327,26 +410,52 @@ object FaceDetectorNative {
             return hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()).toFloat() / scale
         }
 
-        val interEye = dist(leftEye, rightEye).coerceAtLeast(0.05f)
+        val interEye = dist(leftEye, rightEye).coerceAtLeast(0.08f)
         val mouthW = dist(mouthLeft, mouthRight)
-        val eyeToNoseL = dist(leftEye, nose)
-        val eyeToNoseR = dist(rightEye, nose)
+        val eyeToNose = (dist(leftEye, nose) + dist(rightEye, nose)) * 0.5f
         val noseToMouth = dist(nose, mouthBottom)
         val cheekW = dist(leftCheek, rightCheek)
-        val eyeToMouthL = dist(leftEye, mouthLeft)
-        val eyeToMouthR = dist(rightEye, mouthRight)
-        val aspect = (boxW / boxH.coerceAtLeast(1f)).coerceIn(0.4f, 1.8f)
+        val eyeToMouth = (dist(leftEye, mouthLeft) + dist(rightEye, mouthRight)) * 0.5f
+        val aspect = (boxW / boxH).coerceIn(0.45f, 1.55f)
 
-        val vec = listOf(
-            aspect,
-            interEye,
-            mouthW / interEye,
-            ((eyeToNoseL + eyeToNoseR) * 0.5f) / interEye,
-            noseToMouth / interEye,
-            cheekW / interEye,
-            ((eyeToMouthL + eyeToMouthR) * 0.5f) / interEye,
-            abs(eyeToNoseL - eyeToNoseR) / interEye
+        // Centered geometric ratios (weighted strongly so face proportions discriminate cleanly)
+        val geom = listOf(
+            (aspect - 0.78f) * 2.4f,
+            (interEye - 0.34f) * 3.0f,
+            ((mouthW / interEye) - 1.05f) * 1.8f,
+            ((eyeToNose / interEye) - 0.78f) * 1.8f,
+            ((noseToMouth / interEye) - 0.55f) * 1.8f,
+            ((cheekW / interEye) - 1.50f) * 1.5f,
+            ((eyeToMouth / interEye) - 1.22f) * 1.5f,
+            ((abs(dist(leftEye, nose) - dist(rightEye, nose)) / interEye) - 0.08f) * 1.2f
         )
+
+        // 4x4 zero-mean luminance patch inside inner face box (appearance/glasses/beard/tone pattern)
+        val innerLeft = (box.left + boxW * 0.16f).roundToInt().coerceIn(0, max(0, bitmap.width - 4))
+        val innerTop = (box.top + boxH * 0.16f).roundToInt().coerceIn(0, max(0, bitmap.height - 4))
+        val innerRight = (box.right - boxW * 0.16f).roundToInt().coerceIn(innerLeft + 4, bitmap.width)
+        val innerBottom = (box.bottom - boxH * 0.12f).roundToInt().coerceIn(innerTop + 4, bitmap.height)
+        val patchRaw = FloatArray(16)
+        val cellW = (innerRight - innerLeft) / 4f
+        val cellH = (innerBottom - innerTop) / 4f
+        var meanLuma = 0f
+        for (gy in 0 until 4) {
+            for (gx in 0 until 4) {
+                val sx = (innerLeft + (gx + 0.5f) * cellW).roundToInt().coerceIn(0, bitmap.width - 1)
+                val sy = (innerTop + (gy + 0.5f) * cellH).roundToInt().coerceIn(0, bitmap.height - 1)
+                val px = bitmap.getPixel(sx, sy)
+                val r = ((px shr 16) and 0xFF) / 255f
+                val g = ((px shr 8) and 0xFF) / 255f
+                val b = (px and 0xFF) / 255f
+                val luma = 0.299f * r + 0.587f * g + 0.114f * b
+                patchRaw[gy * 4 + gx] = luma
+                meanLuma += luma
+            }
+        }
+        meanLuma /= 16f
+        val patchNorm = patchRaw.map { (it - meanLuma) * 3.2f }
+
+        val vec = geom + patchNorm
         val norm = sqrt(vec.sumOf { (it * it).toDouble() }).toFloat().coerceAtLeast(1e-4f)
         return vec.map { it / norm }
     }
