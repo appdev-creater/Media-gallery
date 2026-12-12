@@ -842,8 +842,8 @@ export default function App() {
         />
       )}
 
-      {/* Strict 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-black/10 bg-[#F7F7F5]/92 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/92">
+      {/* Desktop 3-Zone Top Navigation Bar (hidden on mobile native view) */}
+      <header className="hidden md:block sticky top-0 z-30 border-b border-black/10 bg-[#F7F7F5]/92 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/92">
         <div className="mx-auto flex h-12 max-w-7xl items-center justify-between gap-6 px-3.5 md:h-14 md:gap-8 md:px-6">
           {/* Zone 1: Brand Wordmark */}
           <button
@@ -922,7 +922,7 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <main className="mx-auto w-full max-w-7xl flex-1 px-3 pb-24 pt-3 md:px-6 md:pb-12 md:pt-6">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-3 pb-24 pt-[calc(env(safe-area-inset-top)+0.65rem)] md:px-6 md:pb-12 md:pt-6">
         {loading ? (
           <div className="flex flex-col items-center justify-center py-28 text-zinc-400">
             <Loader2 className="h-7 w-7 animate-spin text-[#2563EB]" />
@@ -989,31 +989,33 @@ export default function App() {
 
                 <PhotosView
                   media={media}
-                folders={folders}
-                filter={filter}
-                onChangeFilter={(patch) =>
-                  setFilter((prev) => ({ ...prev, ...patch }))
-                }
-                onOpenViewer={(item) => setViewerItemId(item.id)}
-                onStartSlideshow={(items) =>
-                  setSlideshowState({ items, initialIndex: 0 })
-                }
-                onToggleFavorite={handleToggleFavorite}
-                onBatchMoveFolder={handleBatchMoveFolder}
-                onBatchVault={handleBatchVault}
-                onBatchDelete={handleBatchDelete}
-                onBatchFavorite={handleBatchFavorite}
-                onDuplicateItems={handleDuplicateMedia}
-                onShareItems={handleShareItems}
-                onDownloadItems={handleDownloadItems}
-                onOpenDetails={(selected, focusRename) =>
-                  setDetailsContext({
-                    itemIds: selected.map((i) => i.id),
-                    focusRename,
-                  })
-                }
-                onOpenEditor={(item) => setEditorItem(item)}
-                onOpenFaceCutout={(item) => setCutoutContext({ item })}
+                  folders={folders}
+                  filter={filter}
+                  darkMode={darkMode}
+                  onToggleDarkMode={() => setDarkMode((d) => !d)}
+                  onChangeFilter={(patch) =>
+                    setFilter((prev) => ({ ...prev, ...patch }))
+                  }
+                  onOpenViewer={(item) => setViewerItemId(item.id)}
+                  onStartSlideshow={(items) =>
+                    setSlideshowState({ items, initialIndex: 0 })
+                  }
+                  onToggleFavorite={handleToggleFavorite}
+                  onBatchMoveFolder={handleBatchMoveFolder}
+                  onBatchVault={handleBatchVault}
+                  onBatchDelete={handleBatchDelete}
+                  onBatchFavorite={handleBatchFavorite}
+                  onDuplicateItems={handleDuplicateMedia}
+                  onShareItems={handleShareItems}
+                  onDownloadItems={handleDownloadItems}
+                  onOpenDetails={(selected, focusRename) =>
+                    setDetailsContext({
+                      itemIds: selected.map((i) => i.id),
+                      focusRename,
+                    })
+                  }
+                  onOpenEditor={(item) => setEditorItem(item)}
+                  onOpenFaceCutout={(item) => setCutoutContext({ item })}
                 />
               </>
             )}
@@ -1022,6 +1024,8 @@ export default function App() {
               <FoldersView
                 folders={folders}
                 media={media}
+                darkMode={darkMode}
+                onToggleDarkMode={() => setDarkMode((d) => !d)}
                 onCreateFolder={async (name, description) => {
                   const newFolder: GalleryFolder = {
                     id: `folder_${Date.now()}`,
@@ -1062,6 +1066,8 @@ export default function App() {
                 profiles={profiles}
                 angles={angles}
                 media={media}
+                darkMode={darkMode}
+                onToggleDarkMode={() => setDarkMode((d) => !d)}
                 focusedProfileId={focusedFaceProfileId}
                 onClearFocusedProfile={() => setFocusedFaceProfileId(null)}
                 onUpdateMediaFaces={handleUpdateMediaFaces}
@@ -1118,6 +1124,8 @@ export default function App() {
             {activeTab === "vault" && (
               <VaultView
                 vaultedItems={media.filter((m) => m.isVaulted)}
+                darkMode={darkMode}
+                onToggleDarkMode={() => setDarkMode((d) => !d)}
                 onOpenViewer={(item) => setViewerItemId(item.id)}
                 onUnvault={handleToggleVault}
                 onOpenAndroidExport={() => setShowAndroidModal(true)}

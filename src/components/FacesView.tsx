@@ -9,9 +9,12 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  Moon,
+  MoreVertical,
   Plus,
   ScanFace,
   Search,
+  Sun,
   Trash2,
   UserPlus,
   X,
@@ -32,6 +35,8 @@ interface FacesViewProps {
   profiles: FaceProfile[];
   angles: FaceAngleRecord[];
   media: MediaItem[];
+  darkMode?: boolean;
+  onToggleDarkMode?: () => void;
   focusedProfileId?: string | null;
   onClearFocusedProfile?: () => void;
   onUpdateMediaFaces: (
@@ -62,6 +67,8 @@ export const FacesView: React.FC<FacesViewProps> = ({
   profiles,
   angles,
   media,
+  darkMode,
+  onToggleDarkMode,
   focusedProfileId,
   onClearFocusedProfile,
   onUpdateMediaFaces,
@@ -76,6 +83,9 @@ export const FacesView: React.FC<FacesViewProps> = ({
   );
   const [viewMode, setViewMode] = useState<ViewLayoutMode>("grid");
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [mobileMenuPage, setMobileMenuPage] = useState<"root" | "view">("root");
+  const [showDetailMobileMenu, setShowDetailMobileMenu] = useState(false);
   const [newName, setNewName] = useState("");
   const [newNotes, setNewNotes] = useState("");
 
@@ -307,7 +317,35 @@ export const FacesView: React.FC<FacesViewProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Mobile Profile Detail Actions */}
+          <div className="flex items-center justify-end gap-1.5 md:hidden">
+            <button
+              type="button"
+              onClick={() =>
+                openMaskPicker({
+                  mode: "profile_slot",
+                  profileId: selectedProfile.id,
+                  profileName: selectedProfile.name,
+                  angleSlot: "Front",
+                })
+              }
+              className="flex h-10 items-center gap-1.5 rounded-full bg-[#2563EB] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Angle</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowDetailMobileMenu(true)}
+              className="flex h-10 w-10 items-center justify-center rounded-full border border-black/10 bg-white text-zinc-800 transition-colors active:scale-95 dark:border-white/10 dark:bg-[#14161D] dark:text-zinc-100"
+              aria-label="Profile options menu"
+            >
+              <MoreVertical className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Desktop Profile Detail Actions */}
+          <div className="hidden flex-wrap items-center gap-2 shrink-0 md:flex">
             <button
               type="button"
               onClick={() =>
@@ -486,7 +524,107 @@ export const FacesView: React.FC<FacesViewProps> = ({
           </section>
         )}
 
+        {renderDetailMobileMenuSheet()}
         {maskPicker && renderMaskPickerModal()}
+      </div>
+    );
+  }
+
+  function renderDetailMobileMenuSheet() {
+    if (!showDetailMobileMenu || !selectedProfile) return null;
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
+        onClick={() => setShowDetailMobileMenu(false)}
+      >
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="w-full rounded-t-3xl border-t border-black/10 bg-[#F7F7F5] px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] shadow-2xl dark:border-white/10 dark:bg-[#121318]"
+        >
+          <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-zinc-300 dark:bg-white/20" />
+          <div className="space-y-3">
+            <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
+              <button
+                type="button"
+                disabled={exportingZip || selectedAngles.length === 0}
+                onClick={() => {
+                  setShowDetailMobileMenu(false);
+                  handleExportSingleProfile(selectedProfile);
+                }}
+                className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 disabled:opacity-45 dark:active:bg-white/5"
+              >
+                <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                  <Archive className="h-[18px] w-[18px] text-[#2563EB] dark:text-[#60A5FA]" />
+                  <span>{exportingZip ? "Packaging ZIP..." : "Export ZIP Archive"}</span>
+                </span>
+                <ChevronRight className="h-4 w-4 text-zinc-400" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDetailMobileMenu(false);
+                  setRenameDraft(selectedProfile.name);
+                  setEditingName(true);
+                }}
+                className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+              >
+                <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                  <Edit3 className="h-[18px] w-[18px] text-zinc-500 dark:text-zinc-400" />
+                  <span>Rename Profile</span>
+                </span>
+                <ChevronRight className="h-4 w-4 text-zinc-400" />
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowDetailMobileMenu(false);
+                  await onDeleteProfile(selectedProfile.id);
+                  setSelectedProfileId(null);
+                  onClearFocusedProfile?.();
+                }}
+                className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+              >
+                <span className="flex items-center gap-3.5 text-sm font-medium text-rose-500">
+                  <Trash2 className="h-[18px] w-[18px]" />
+                  <span>Delete Profile</span>
+                </span>
+                <ChevronRight className="h-4 w-4 text-zinc-400" />
+              </button>
+            </div>
+
+            {onToggleDarkMode && (
+              <div className="overflow-hidden rounded-2xl bg-white dark:bg-[#1B1D24]">
+                <button
+                  type="button"
+                  onClick={onToggleDarkMode}
+                  className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                >
+                  <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                    {darkMode ? (
+                      <Moon className="h-[18px] w-[18px] text-zinc-400" />
+                    ) : (
+                      <Sun className="h-[18px] w-[18px] text-amber-500" />
+                    )}
+                    <span>Dark Theme</span>
+                  </span>
+                  <span
+                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                      darkMode ? "bg-[#2563EB]" : "bg-zinc-300"
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                        darkMode ? "translate-x-6" : "translate-x-1"
+                      }`}
+                    />
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     );
   }
@@ -799,17 +937,49 @@ export const FacesView: React.FC<FacesViewProps> = ({
   return (
     <div className="space-y-5">
       {/* Workspace Toolbar */}
-      <div className="flex flex-col gap-4 border-b border-black/10 pb-4 dark:border-white/10 md:flex-row md:items-end md:justify-between">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-white md:text-2xl">
-            Face Angle Profiles
+      <div className="flex items-center justify-between gap-3 border-b border-black/10 pb-3 dark:border-white/10 md:pb-4">
+        <div className="min-w-0">
+          <h1 className="text-lg font-bold tracking-tight text-zinc-900 dark:text-white md:text-2xl">
+            <span className="md:hidden">Faces</span>
+            <span className="hidden md:inline">Face Angle Profiles</span>
           </h1>
-          <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400 md:text-sm">
-            Organize multi-angle face cutouts with 65% edge hardness and export portable ZIP backups.
+          <p className="mt-0.5 truncate text-[11px] text-zinc-600 dark:text-zinc-400 md:text-sm">
+            <span className="md:hidden">
+              {profiles.length} profiles · {angles.length} masks
+            </span>
+            <span className="hidden md:inline">
+              Organize multi-angle face cutouts with 65% edge hardness and export portable ZIP backups.
+            </span>
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Mobile Actions */}
+        <div className="flex shrink-0 items-center gap-1.5 md:hidden">
+          <button
+            type="button"
+            disabled={availablePhotos.length === 0}
+            onClick={() => openMaskPicker({ mode: "general" })}
+            className="flex h-10 items-center gap-1.5 rounded-full bg-[#2563EB] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap disabled:opacity-50"
+          >
+            <ScanFace className="h-4 w-4" />
+            <span>Mask</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuPage("root");
+              setShowMobileMenu(true);
+            }}
+            className="flex h-10 w-10 items-center justify-center rounded-full border border-black/10 bg-white text-zinc-800 transition-colors active:scale-95 dark:border-white/10 dark:bg-[#14161D] dark:text-zinc-100"
+            aria-label="Face options menu"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Desktop Actions */}
+        <div className="hidden flex-wrap items-center gap-2 shrink-0 md:flex">
           {/* Grid / List View Switcher */}
           <div
             className="flex h-11 items-center rounded-xl border border-black/10 bg-white p-1 dark:border-white/10 dark:bg-[#111216]"
@@ -1106,6 +1276,164 @@ export const FacesView: React.FC<FacesViewProps> = ({
       )}
 
       {maskPicker && renderMaskPickerModal()}
+
+      {/* Native Mobile Overflow List Menu Sheet */}
+      {showMobileMenu && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={() => {
+            setShowMobileMenu(false);
+            setMobileMenuPage("root");
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full rounded-t-3xl border-t border-black/10 bg-[#F7F7F5] px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] shadow-2xl dark:border-white/10 dark:bg-[#121318]"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-zinc-300 dark:bg-white/20" />
+
+            {mobileMenuPage === "root" ? (
+              <div className="space-y-3">
+                <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
+                  <button
+                    type="button"
+                    disabled={availablePhotos.length === 0}
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      openMaskPicker({ mode: "general" });
+                    }}
+                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 disabled:opacity-45 dark:active:bg-white/5"
+                  >
+                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                      <ScanFace className="h-[18px] w-[18px] text-[#2563EB] dark:text-[#60A5FA]" />
+                      <span>Make Face Mask</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setShowNewModal(true);
+                    }}
+                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                  >
+                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                      <UserPlus className="h-[18px] w-[18px] text-zinc-500 dark:text-zinc-400" />
+                      <span>New Person Profile</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuPage("view")}
+                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                  >
+                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                      <LayoutGrid className="h-[18px] w-[18px] text-zinc-500 dark:text-zinc-400" />
+                      <span>View</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                      <span>{viewMode === "grid" ? "Grid" : "List"}</span>
+                      <ChevronRight className="h-4 w-4" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={exportingZip || profiles.length === 0}
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      handleExportAll();
+                    }}
+                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 disabled:opacity-45 dark:active:bg-white/5"
+                  >
+                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                      <Archive className="h-[18px] w-[18px] text-zinc-500 dark:text-zinc-400" />
+                      <span>{exportingZip ? "Exporting..." : "Backup All (.zip)"}</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+                </div>
+
+                {onToggleDarkMode && (
+                  <div className="overflow-hidden rounded-2xl bg-white dark:bg-[#1B1D24]">
+                    <button
+                      type="button"
+                      onClick={onToggleDarkMode}
+                      className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                    >
+                      <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                        {darkMode ? (
+                          <Moon className="h-[18px] w-[18px] text-zinc-400" />
+                        ) : (
+                          <Sun className="h-[18px] w-[18px] text-amber-500" />
+                        )}
+                        <span>Dark Theme</span>
+                      </span>
+                      <span
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                          darkMode ? "bg-[#2563EB]" : "bg-zinc-300"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                            darkMode ? "translate-x-6" : "translate-x-1"
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between px-1">
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuPage("root")}
+                    className="flex h-9 items-center gap-1.5 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    <span>Menu</span>
+                  </button>
+                  <span className="text-sm font-semibold text-zinc-900 dark:text-white">
+                    Profiles Layout
+                  </span>
+                  <span className="w-12" />
+                </div>
+
+                <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
+                  {(
+                    [
+                      { id: "grid", label: "Grid View" },
+                      { id: "list", label: "List View" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setViewMode(opt.id);
+                        setShowMobileMenu(false);
+                        setMobileMenuPage("root");
+                      }}
+                      className="flex min-h-[52px] w-full items-center justify-between px-4 text-left text-sm font-medium text-zinc-900 active:bg-black/5 dark:text-white dark:active:bg-white/5"
+                    >
+                      <span>{opt.label}</span>
+                      {viewMode === opt.id && (
+                        <Check className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

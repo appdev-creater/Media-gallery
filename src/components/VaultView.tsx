@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from "react";
 import {
   Archive,
+  ArrowLeft,
+  Check,
   CheckSquare,
+  ChevronRight,
   Delete,
   Download,
   Info,
@@ -9,10 +12,13 @@ import {
   LayoutGrid,
   List,
   Lock,
+  Moon,
+  MoreVertical,
   Share2,
   ShieldCheck,
   Smartphone,
   Square,
+  Sun,
   Trash2,
   Unlock,
 } from "lucide-react";
@@ -28,6 +34,8 @@ import { isAndroidNativeApp } from "../lib/androidBridge";
 
 interface VaultViewProps {
   vaultedItems: MediaItem[];
+  darkMode?: boolean;
+  onToggleDarkMode?: () => void;
   onOpenViewer: (item: MediaItem) => void;
   onUnvault: (id: string) => Promise<void>;
   onOpenAndroidExport: () => void;
@@ -44,6 +52,8 @@ function formatBytes(bytes: number): string {
 
 export const VaultView: React.FC<VaultViewProps> = ({
   vaultedItems,
+  darkMode,
+  onToggleDarkMode,
   onOpenViewer,
   onUnvault,
   onOpenAndroidExport,
@@ -57,6 +67,8 @@ export const VaultView: React.FC<VaultViewProps> = ({
   const [viewMode, setViewMode] = useState<ViewLayoutMode>("grid");
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [mobileMenuPage, setMobileMenuPage] = useState<"root" | "view">("root");
   const [pinInput, setPinInput] = useState("");
   const [confirmPinInput, setConfirmPinInput] = useState("");
   const [setupStep, setSetupStep] = useState<"enter" | "confirm">("enter");
@@ -219,21 +231,53 @@ export const VaultView: React.FC<VaultViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col gap-4 border-b border-black/10 pb-4 dark:border-white/10 md:flex-row md:items-end md:justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-xs font-medium text-emerald-500">
-            <ShieldCheck className="h-4 w-4" />
+      <div className="flex items-center justify-between gap-3 border-b border-black/10 pb-3 dark:border-white/10 md:pb-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-500 md:text-xs">
+            <ShieldCheck className="h-3.5 w-3.5 md:h-4 md:w-4" />
             <span>Vault Unlocked</span>
           </div>
-          <h1 className="mt-1 text-xl font-bold tracking-tight text-zinc-900 dark:text-white md:text-2xl">
+          <h1 className="mt-0.5 text-lg font-bold tracking-tight text-zinc-900 dark:text-white md:mt-1 md:text-2xl">
             Private Vault
           </h1>
-          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
-            {vaultedItems.length} hidden media items excluded from public folders and search.
+          <p className="mt-0.5 truncate text-[11px] text-zinc-500 dark:text-zinc-400 md:text-xs">
+            {vaultedItems.length} hidden items
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        {/* Mobile Actions */}
+        <div className="flex shrink-0 items-center gap-1.5 md:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectionMode((m) => !m);
+              setSelectedIds([]);
+            }}
+            className={`flex h-10 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              selectionMode
+                ? "border-[#2563EB] bg-[#2563EB] text-white"
+                : "border-black/10 bg-white text-zinc-900 dark:border-white/10 dark:bg-[#14161D] dark:text-white"
+            }`}
+          >
+            <CheckSquare className="h-3.5 w-3.5" />
+            <span>{selectionMode ? "Done" : "Select"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuPage("root");
+              setShowMobileMenu(true);
+            }}
+            className="flex h-10 w-10 items-center justify-center rounded-full border border-black/10 bg-white text-zinc-800 transition-colors active:scale-95 dark:border-white/10 dark:bg-[#14161D] dark:text-zinc-100"
+            aria-label="Vault options menu"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Desktop Actions */}
+        <div className="hidden flex-wrap items-center gap-2 shrink-0 md:flex">
           <div
             className="flex h-11 items-center rounded-xl border border-black/10 bg-white p-1 dark:border-white/10 dark:bg-[#111216]"
             role="group"
@@ -536,6 +580,148 @@ export const VaultView: React.FC<VaultViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Native Mobile Overflow List Menu Sheet */}
+      {showMobileMenu && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={() => {
+            setShowMobileMenu(false);
+            setMobileMenuPage("root");
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full rounded-t-3xl border-t border-black/10 bg-[#F7F7F5] px-4 pt-3 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] shadow-2xl dark:border-white/10 dark:bg-[#121318]"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-zinc-300 dark:bg-white/20" />
+
+            {mobileMenuPage === "root" ? (
+              <div className="space-y-3">
+                <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuPage("view")}
+                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                  >
+                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                      <LayoutGrid className="h-[18px] w-[18px] text-zinc-500 dark:text-zinc-400" />
+                      <span>View</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                      <span>{viewMode === "grid" ? "Grid" : "List"}</span>
+                      <ChevronRight className="h-4 w-4" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setHasPin(false);
+                      setUnlocked(false);
+                    }}
+                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                  >
+                    <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                      <KeyRound className="h-[18px] w-[18px] text-zinc-500 dark:text-zinc-400" />
+                      <span>Change PIN</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setUnlocked(false);
+                    }}
+                    className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                  >
+                    <span className="flex items-center gap-3.5 text-sm font-medium text-[#2563EB] dark:text-[#60A5FA]">
+                      <Lock className="h-[18px] w-[18px]" />
+                      <span>Lock Vault</span>
+                    </span>
+                    <ChevronRight className="h-4 w-4 text-zinc-400" />
+                  </button>
+                </div>
+
+                {onToggleDarkMode && (
+                  <div className="overflow-hidden rounded-2xl bg-white dark:bg-[#1B1D24]">
+                    <button
+                      type="button"
+                      onClick={onToggleDarkMode}
+                      className="flex min-h-[54px] w-full items-center justify-between px-4 text-left active:bg-black/5 dark:active:bg-white/5"
+                    >
+                      <span className="flex items-center gap-3.5 text-sm font-medium text-zinc-900 dark:text-white">
+                        {darkMode ? (
+                          <Moon className="h-[18px] w-[18px] text-zinc-400" />
+                        ) : (
+                          <Sun className="h-[18px] w-[18px] text-amber-500" />
+                        )}
+                        <span>Dark Theme</span>
+                      </span>
+                      <span
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${
+                          darkMode ? "bg-[#2563EB]" : "bg-zinc-300"
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+                            darkMode ? "translate-x-6" : "translate-x-1"
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between px-1">
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuPage("root")}
+                    className="flex h-9 items-center gap-1.5 text-xs font-semibold text-[#2563EB] dark:text-[#60A5FA]"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                    <span>Menu</span>
+                  </button>
+                  <span className="text-sm font-semibold text-zinc-900 dark:text-white">
+                    Vault Layout
+                  </span>
+                  <span className="w-12" />
+                </div>
+
+                <div className="divide-y divide-black/5 overflow-hidden rounded-2xl bg-white dark:divide-white/10 dark:bg-[#1B1D24]">
+                  {(
+                    [
+                      { id: "grid", label: "Grid View" },
+                      { id: "list", label: "List View" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setViewMode(opt.id);
+                        setShowMobileMenu(false);
+                        setMobileMenuPage("root");
+                      }}
+                      className="flex min-h-[52px] w-full items-center justify-between px-4 text-left text-sm font-medium text-zinc-900 active:bg-black/5 dark:text-white dark:active:bg-white/5"
+                    >
+                      <span>{opt.label}</span>
+                      {viewMode === opt.id && (
+                        <Check className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>
