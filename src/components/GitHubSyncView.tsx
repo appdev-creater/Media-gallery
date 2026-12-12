@@ -25,6 +25,7 @@ import {
   UploadCloud,
   XCircle,
 } from "lucide-react";
+import { isAndroidNativeApp } from "../lib/androidBridge";
 
 export interface GitHubAuthState {
   sessionToken: string;
@@ -204,6 +205,7 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
 
   // Load server GitHub OAuth configuration & workspace file count
   useEffect(() => {
+    if (isAndroidNativeApp()) return;
     fetch("/api/github/config")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
@@ -574,39 +576,76 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
         deletedWorkflows: allDeleted,
       });
 
-      // Step 3: Trigger Android Debug APK & Bundle workflow and keep it running live
+      // Step 3: Trigger Android Debug APK & Bundle workflow (skipping duplicate if push already started it)
       if (runAfterPush) {
-        const androidWorkflow =
-          actionsWorkflows.find((w) => w.path.endsWith("android-debug.yml")) ??
-          workflowFiles.find((w) => w.path.endsWith("android-debug.yml"));
-        const targetWorkflowId = androidWorkflow
-          ? "id" in androidWorkflow
-            ? androidWorkflow.id
-            : androidWorkflow.name
-          : "android-debug.yml";
-        const dispatchResp = await authedFetch(
-          `/api/github/repos/${encodeURIComponent(
-            selectedRepo.owner
-          )}/${encodeURIComponent(
-            selectedRepo.name
-          )}/workflows/${encodeURIComponent(String(targetWorkflowId))}/dispatch`,
-          {
-            method: "POST",
-            signal: controller.signal,
-            body: JSON.stringify({ branch }),
+        let alreadyTriggeredByPush = false;
+        if (branch === "main" || branch === "master") {
+          await new Promise((r) => setTimeout(r, 2000));
+          try {
+            const checkResp = await authedFetch(
+              `/api/github/repos/${encodeURIComponent(
+                selectedRepo.owner
+              )}/${encodeURIComponent(
+                selectedRepo.name
+              )}/workflows?branch=${encodeURIComponent(branch)}`,
+              { signal: controller.signal }
+            );
+            if (checkResp.ok) {
+              const checkData = (await checkResp.json()) as {
+                runs?: WorkflowRunItem[];
+              };
+              alreadyTriggeredByPush = Boolean(
+                checkData.runs?.some(
+                  (r) =>
+                    r.status !== "completed" &&
+                    /android debug/i.test(r.name) &&
+                    r.headBranch === branch
+                )
+              );
+            }
+          } catch {
+            // fall through to dispatch
           }
-        );
-        const dispatchData = await dispatchResp.json();
-        if (!dispatchResp.ok) {
-          onNotify(
-            "error",
-            `Pushed ${pushData.filesPushed} files, but workflow dispatch returned: ${dispatchData.error}`
-          );
-        } else {
+        }
+
+        if (alreadyTriggeredByPush) {
           onNotify(
             "info",
-            `Deleted ${allDeleted.length} old workflow(s), pushed ${pushData.filesPushed} files, and started Android Debug build on ${branch}!`
+            `Deleted ${allDeleted.length} old workflow(s), pushed ${pushData.filesPushed} files, and Android Debug build is running on ${branch}!`
           );
+        } else {
+          const androidWorkflow =
+            actionsWorkflows.find((w) => w.path.endsWith("android-debug.yml")) ??
+            workflowFiles.find((w) => w.path.endsWith("android-debug.yml"));
+          const targetWorkflowId = androidWorkflow
+            ? "id" in androidWorkflow
+              ? androidWorkflow.id
+              : androidWorkflow.name
+            : "android-debug.yml";
+          const dispatchResp = await authedFetch(
+            `/api/github/repos/${encodeURIComponent(
+              selectedRepo.owner
+            )}/${encodeURIComponent(
+              selectedRepo.name
+            )}/workflows/${encodeURIComponent(String(targetWorkflowId))}/dispatch`,
+            {
+              method: "POST",
+              signal: controller.signal,
+              body: JSON.stringify({ branch }),
+            }
+          );
+          const dispatchData = await dispatchResp.json();
+          if (!dispatchResp.ok) {
+            onNotify(
+              "error",
+              `Pushed ${pushData.filesPushed} files, but workflow dispatch returned: ${dispatchData.error}`
+            );
+          } else {
+            onNotify(
+              "info",
+              `Deleted ${allDeleted.length} old workflow(s), pushed ${pushData.filesPushed} files, and started Android Debug build on ${branch}!`
+            );
+          }
         }
       } else {
         onNotify(
@@ -913,6 +952,22 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
 
   // Disconnected State: Connect GitHub Account
   if (!auth) {
+    if (isAndroidNativeApp()) {
+      return (
+        <div className="mx-auto max-w-xl rounded-2xl border border-black/10 bg-white p-6 text-center dark:border-white/10 dark:bg-[#111216]">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2563EB]/15 text-[#2563EB] dark:text-[#60A5FA]">
+            <Github className="h-6 w-6" />
+          </div>
+          <h1 className="mt-4 text-lg font-bold tracking-tight text-zinc-900 dark:text-white">
+            GitHub Sync & CI Runs on Web Studio
+          </h1>
+          <p className="mt-2 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+            This installed Android app runs 100% offline with local storage, device gallery albums, and on-device face mask detection. Use the web workspace to push source code and run GitHub Actions APK builds.
+          </p>
+        </div>
+      );
+    }
+
     return (
       <div className="mx-auto max-w-3xl space-y-6">
         <div className="border-b border-black/10 pb-4 dark:border-white/10">
@@ -1489,7 +1544,11 @@ export const GitHubSyncView: React.FC<GitHubSyncViewProps> = ({
                   Recent Workflow Runs
                 </h2>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                  Live GitHub Actions status and cleanup for past runs.
+                  APK &amp; Debug Bundles appear under{" "}
+                  <strong className="text-zinc-800 dark:text-zinc-200">
+                    Android Debug APK &amp; Bundle
+                  </strong>{" "}
+                  runs (not <span className="font-mono-tabular">ci.yml</span>).
                 </p>
               </div>
               <span className="font-mono-tabular text-xs text-zinc-500">

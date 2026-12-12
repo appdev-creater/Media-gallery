@@ -30,7 +30,7 @@ import {
 import { FaceProfile, GalleryFolder, MediaItem } from "../types/gallery";
 import { buildCssFilterString } from "../lib/imageProcessor";
 import { formatDuration } from "../lib/mediaFileSupport";
-import { buildMediaSummaryText } from "../lib/mediaActions";
+import { buildMediaSummaryText, downloadMediaItems } from "../lib/mediaActions";
 
 interface MediaViewerModalProps {
   item: MediaItem;
@@ -278,16 +278,13 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     }
   };
 
-  const handleDownload = () => {
-    const ext =
-      item.fileExtension ||
-      (item.type === "video" ? "webm" : item.type === "audio" ? "mp3" : "jpg");
-    const a = document.createElement("a");
-    a.href = item.src;
-    a.download = `${item.title.toLowerCase().replace(/[^a-z0-9]+/g, "_")}.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const handleDownload = async () => {
+    try {
+      const msg = await downloadMediaItems([item]);
+      onNotify?.(msg);
+    } catch (err: unknown) {
+      onNotify?.(err instanceof Error ? err.message : "Could not save file.");
+    }
   };
 
   const folderName = folders.find((f) => f.id === item.folderId)?.name ?? "Library";

@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { FaceAngleRecord, FaceProfile } from "../types/gallery";
+import { isAndroidNativeApp, saveBlobViaAndroidBridge } from "./androidBridge";
 
 function dataUrlToBase64(dataUrl: string): string {
   const idx = dataUrl.indexOf(",");
@@ -14,6 +15,10 @@ function sanitizeFileName(name: string): string {
 }
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
+  if (isAndroidNativeApp()) {
+    void saveBlobViaAndroidBridge(blob, filename);
+    return;
+  }
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;

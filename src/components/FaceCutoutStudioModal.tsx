@@ -29,12 +29,14 @@ import {
   generateFeatheredFaceCutout,
 } from "../lib/faceCutout";
 import { analyzeMediaFacesWithAi } from "../lib/faceAnalysisClient";
+import { isAndroidNativeApp, saveDataUrlViaAndroidBridge } from "../lib/androidBridge";
 
 interface FaceCutoutStudioModalProps {
   item: MediaItem;
   profiles: FaceProfile[];
   initialAngle?: FaceAngleCategory;
   initialProfileId?: string;
+  initialFaceId?: string;
   onClose: () => void;
   onUpdateMediaFaces: (mediaId: string, faces: DetectedFaceMeta[], tags?: string[]) => Promise<void>;
   onSaveAngleToProfile: (params: {
@@ -50,11 +52,15 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
   profiles,
   initialAngle,
   initialProfileId,
+  initialFaceId,
   onClose,
   onUpdateMediaFaces,
   onSaveAngleToProfile,
 }) => {
-  const firstFace = item.detectedFaces?.[0];
+  const firstFace =
+    (initialFaceId
+      ? item.detectedFaces?.find((f) => f.id === initialFaceId)
+      : undefined) ?? item.detectedFaces?.[0];
 
   const [boundingBox, setBoundingBox] = useState<NormalizedBox>(
     firstFace?.boundingBox ?? { x: 300, y: 200, width: 380, height: 420 }
@@ -115,6 +121,9 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
   const [detectedList, setDetectedList] = useState<DetectedFaceMeta[]>(
     item.detectedFaces ?? []
   );
+  const [selectedFaceId, setSelectedFaceId] = useState<string | null>(
+    firstFace?.id ?? null
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -171,6 +180,7 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
       await onUpdateMediaFaces(item.id, result.faces, result.sceneTags);
 
       const primary = result.faces[0];
+      setSelectedFaceId(primary.id);
       setBoundingBox(primary.boundingBox);
       setHeadContour(primary.headContour);
       setFaceMaskContour(
@@ -199,6 +209,7 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
   };
 
   const handleSelectDetectedFace = (face: DetectedFaceMeta) => {
+    setSelectedFaceId(face.id);
     setBoundingBox(face.boundingBox);
     setHeadContour(face.headContour);
     setFaceMaskContour(
@@ -250,9 +261,14 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
 
   const handleDownloadPng = () => {
     if (!cutoutPreviewUrl) return;
+    const filename = `${angleCategory.toLowerCase().replace(/\s+/g, "_")}_facemask_h${hardnessPercent}.png`;
+    if (isAndroidNativeApp()) {
+      saveDataUrlViaAndroidBridge(cutoutPreviewUrl, filename, "image/png");
+      return;
+    }
     const a = document.createElement("a");
     a.href = cutoutPreviewUrl;
-    a.download = `${angleCategory.toLowerCase().replace(/\s+/g, "_")}_facemask_h${hardnessPercent}.png`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -307,12 +323,12 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
       aria-label="Face Mask Cutout Studio"
     >
       {/* Top Bar */}
-      <header className="flex items-center justify-between gap-4 border-b border-white/10 px-4 py-3 md:px-6">
-        <div className="flex items-center gap-3 min-w-0">
+      <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 px-3 py-2.5 sm:px-4 sm:py-3 md:px-6">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
             aria-label="Close studio"
           >
             <X className="h-5 w-5" />
@@ -321,45 +337,46 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
             <h2 className="truncate text-sm font-semibold text-white md:text-base">
               Face Mask Cutout Studio
             </h2>
-            <p className="font-mono-tabular truncate text-xs text-zinc-400">
-              Face Only · {hardnessPercent}% Hardness · {featherRadiusPx}px High Feather
+            <p className="font-mono-tabular truncate text-[11px] text-zinc-400 sm:text-xs">
+              Face Only · {hardnessPercent}% Hardness · {featherRadiusPx}px Feather
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex w-full items-center justify-end gap-2 sm:w-auto shrink-0">
           <button
             type="button"
             onClick={handleAiDetect}
             disabled={analyzing}
-            className="flex h-10 items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-3.5 text-xs font-medium text-white transition-colors hover:bg-white/10 whitespace-nowrap disabled:opacity-50"
+            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 text-xs font-medium text-white transition-colors hover:bg-white/10 whitespace-nowrap disabled:opacity-50 sm:flex-initial"
           >
             {analyzing ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <ScanFace className="h-3.5 w-3.5 text-[#60A5FA]" />
             )}
-            <span>{analyzing ? "Tracing Face..." : "AI Trace Face Mask"}</span>
+            <span>{analyzing ? "Tracing..." : "AI Trace Face"}</span>
           </button>
 
           <button
             type="button"
             onClick={handleDownloadPng}
             disabled={!cutoutPreviewUrl}
-            className="hidden sm:flex h-10 items-center gap-1.5 rounded-lg border border-white/15 px-3 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/10 whitespace-nowrap disabled:opacity-50"
+            className="flex h-10 items-center justify-center gap-1.5 rounded-lg border border-white/15 px-3 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/10 whitespace-nowrap disabled:opacity-50"
+            title="Save PNG Cutout"
           >
             <Download className="h-3.5 w-3.5" />
-            PNG
+            <span>PNG</span>
           </button>
 
           <button
             type="button"
             onClick={handleSaveToProfile}
             disabled={saving || !cutoutPreviewUrl}
-            className="flex h-10 items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap disabled:opacity-50"
+            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap disabled:opacity-50 sm:flex-initial"
           >
             <Check className="h-3.5 w-3.5" />
-            <span>{saving ? "Saving..." : "Save to Profile"}</span>
+            <span>{saving ? "Saving..." : "Save Mask"}</span>
           </button>
         </div>
       </header>
@@ -404,37 +421,48 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
                   strokeDasharray="10 7"
                 />
                 {activeContour.map((pt, idx) => (
-                  <circle
+                  <g
                     key={idx}
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={11}
-                    fill="#2563EB"
-                    stroke="#FFFFFF"
-                    strokeWidth="3"
                     className="cursor-grab active:cursor-grabbing"
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       draggingVertexRef.current = idx;
                       sourceContainerRef.current?.setPointerCapture(e.pointerId);
                     }}
-                  />
+                  >
+                    <circle cx={pt.x} cy={pt.y} r={30} fill="transparent" />
+                    <circle
+                      cx={pt.x}
+                      cy={pt.y}
+                      r={13}
+                      fill="#2563EB"
+                      stroke="#FFFFFF"
+                      strokeWidth="3.5"
+                    />
+                  </g>
                 ))}
               </svg>
             </div>
 
             {detectedList.length > 1 && (
               <div className="mt-1 flex flex-wrap gap-1.5">
-                {detectedList.map((f, idx) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => handleSelectDetectedFace(f)}
-                    className="rounded-md border border-white/15 bg-white/5 px-2.5 py-1 text-xs text-zinc-200 hover:bg-white/15"
-                  >
-                    Face {idx + 1} · {f.angleCategory}
-                  </button>
-                ))}
+                {detectedList.map((f, idx) => {
+                  const isSelected = selectedFaceId === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => handleSelectDetectedFace(f)}
+                      className={`rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        isSelected
+                          ? "border-[#2563EB] bg-[#2563EB] text-white"
+                          : "border-white/15 bg-white/5 text-zinc-200 hover:bg-white/15"
+                      }`}
+                    >
+                      Face {idx + 1} · {f.angleCategory}
+                    </button>
+                  );
+                })}
               </div>
             )}
           </div>

@@ -4,6 +4,7 @@ import {
   FaceProfile,
 } from "../types/gallery";
 import { loadImageElement } from "./faceCutout";
+import { detectFacesOnAndroid, isAndroidNativeApp } from "./androidBridge";
 
 export interface AnalyzeFaceApiResponse {
   sceneTags: string[];
@@ -73,23 +74,29 @@ export async function analyzeMediaFacesWithAi(
 }> {
   const { imageBase64, mimeType } = await prepareImageBase64(imageSrc);
 
-  const response = await fetch("/api/analyze-face", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      imageBase64,
-      mimeType,
-      existingProfiles: existingProfiles.map((p) => ({
-        id: p.id,
-        name: p.name,
-        descriptorSummary: p.descriptorSummary,
-      })),
-    }),
-  });
+  let payload: AnalyzeFaceApiResponse & { error?: string };
 
-  const payload = (await response.json()) as AnalyzeFaceApiResponse & { error?: string };
-  if (!response.ok) {
-    throw new Error(payload.error || "Face analysis request failed.");
+  if (isAndroidNativeApp()) {
+    payload = await detectFacesOnAndroid(imageBase64);
+  } else {
+    const response = await fetch("/api/analyze-face", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        imageBase64,
+        mimeType,
+        existingProfiles: existingProfiles.map((p) => ({
+          id: p.id,
+          name: p.name,
+          descriptorSummary: p.descriptorSummary,
+        })),
+      }),
+    });
+
+    payload = (await response.json()) as AnalyzeFaceApiResponse & { error?: string };
+    if (!response.ok) {
+      throw new Error(payload.error || "Face analysis request failed.");
+    }
   }
 
   const sanitizePolygon = (pts?: Array<{ x: number; y: number }>) =>

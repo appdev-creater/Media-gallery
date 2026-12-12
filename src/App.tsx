@@ -7,9 +7,18 @@ import {
   Lock,
   Moon,
   Plus,
+  RefreshCw,
   ScanFace,
+  Smartphone,
   Sun,
 } from "lucide-react";
+import {
+  fetchAndroidDeviceMedia,
+  hasAndroidMediaPermission,
+  isAndroidNativeApp,
+  requestAndroidMediaPermission,
+  setAndroidCanNavigateBack,
+} from "./lib/androidBridge";
 import {
   DetectedFaceMeta,
   FaceAngleCategory,
@@ -44,8 +53,6 @@ import {
   mediaItemToBlob,
   shareMediaItems,
 } from "./lib/mediaActions";
-import { generateFeatheredFaceCutout } from "./lib/faceCutout";
-import { analyzeMediaFacesWithAi } from "./lib/faceAnalysisClient";
 import { PhotosView } from "./components/PhotosView";
 import { FoldersView } from "./components/FoldersView";
 import { FacesView } from "./components/FacesView";
@@ -86,6 +93,7 @@ export default function App() {
     item: MediaItem;
     profileId?: string;
     angle?: FaceAngleCategory;
+    faceId?: string;
   } | null>(null);
   const [slideshowState, setSlideshowState] = useState<{
     items: MediaItem[];
@@ -98,14 +106,17 @@ export default function App() {
     focusRename?: boolean;
   } | null>(null);
 
-  const [scanningAi, setScanningAi] = useState(false);
-  const [scanProgressLabel, setScanProgressLabel] = useState<string | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [bannerMessage, setBannerMessage] = useState<{
     type: "info" | "error";
     text: string;
   } | null>(null);
   const [githubAuth, setGithubAuth] = useState<GitHubAuthState | null>(null);
+  const isAndroidApp = isAndroidNativeApp();
+  const [devicePermissionGranted, setDevicePermissionGranted] = useState<boolean>(() =>
+    hasAndroidMediaPermission()
+  );
+  const [syncingDeviceMedia, setSyncingDeviceMedia] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
@@ -116,13 +127,108 @@ export default function App() {
     else root.classList.remove("dark");
   }, [darkMode]);
 
+  const syncAndroidGallery = useCallback(
+    async (baseMedia: MediaItem[], baseFolders: GalleryFolder[]) => {
+      if (!isAndroidNativeApp()) return;
+      setSyncingDeviceMedia(true);
+      try {
+        const rawHidden = localStorage.getItem("kroma_hidden_device_ids");
+        const hiddenIds = new Set<string>(rawHidden ? JSON.parse(rawHidden) : []);
+        const deviceItems = await fetchAndroidDeviceMedia(240);
+        if (deviceItems.length === 0) return;
+
+        const nextFolders = [...baseFolders];
+        const folderIdByName = new Map(
+          nextFolders.map((f) => [f.name.toLowerCase(), f.id])
+        );
+
+        for (const d of deviceItems) {
+          const bucket = d.bucketName || "Phone Gallery";
+          if (!folderIdByName.has(bucket.toLowerCase())) {
+            const slug = bucket
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, "_")
+              .replace(/^_+|_+$/g, "");
+            const folderId = `folder_device_${slug || "gallery"}`;
+            if (!nextFolders.some((f) => f.id === folderId)) {
+              const newFolder: GalleryFolder = {
+                id: folderId,
+                name: bucket,
+                description: `Phone album (${bucket})`,
+                createdAt: Date.now(),
+              };
+              await saveFolder(newFolder);
+              nextFolders.push(newFolder);
+            }
+            folderIdByName.set(bucket.toLowerCase(), folderId);
+          }
+        }
+
+        const existingMap = new Map(baseMedia.map((m) => [m.id, m]));
+        const mergedDeviceItems: MediaItem[] = [];
+
+        for (const d of deviceItems) {
+          if (hiddenIds.has(d.id)) continue;
+          const prev = existingMap.get(d.id);
+          const defaultFolderId =
+            folderIdByName.get((d.bucketName || "Phone Gallery").toLowerCase()) ??
+            nextFolders[0]?.id ??
+            "folder_portraits";
+
+          if (prev) {
+            mergedDeviceItems.push({
+              ...prev,
+              src: d.src,
+              thumbnailSrc: d.thumbnailSrc,
+            });
+          } else {
+            mergedDeviceItems.push({
+              id: d.id,
+              title: d.title,
+              type: d.type,
+              src: d.src,
+              thumbnailSrc: d.thumbnailSrc,
+              mimeType: d.mimeType,
+              fileExtension: d.fileExtension,
+              hasBlob: false,
+              isPreviewable: true,
+              width: d.width,
+              height: d.height,
+              durationSec: d.durationSec,
+              sizeBytes: d.sizeBytes,
+              folderId: defaultFolderId,
+              createdAt: d.createdAt,
+              isFavorite: false,
+              isVaulted: false,
+              tags: ["phone", d.type, (d.bucketName || "gallery").toLowerCase()],
+            });
+          }
+        }
+
+        const nonDeviceItems = baseMedia.filter((m) => !m.id.startsWith("device_"));
+        const combined = [...mergedDeviceItems, ...nonDeviceItems].sort(
+          (a, b) => b.createdAt - a.createdAt
+        );
+        setFolders(nextFolders);
+        setMedia(combined);
+      } finally {
+        setSyncingDeviceMedia(false);
+      }
+    },
+    []
+  );
+
   useEffect(() => {
     initializeAndLoadGallery()
-      .then((data) => {
+      .then(async (data) => {
         setMedia(data.media);
         setFolders(data.folders);
         setProfiles(data.profiles);
         setAngles(data.angles);
+        if (isAndroidNativeApp() && hasAndroidMediaPermission()) {
+          setDevicePermissionGranted(true);
+          await syncAndroidGallery(data.media, data.folders);
+        }
       })
       .catch((err) => {
         console.error("Failed to initialize offline store:", err);
@@ -132,7 +238,65 @@ export default function App() {
         });
       })
       .finally(() => setLoading(false));
-  }, []);
+  }, [syncAndroidGallery]);
+
+  useEffect(() => {
+    if (!isAndroidNativeApp()) return;
+    const canHandleBack = Boolean(
+      showAndroidModal ||
+        detailsContext ||
+        cutoutContext ||
+        editorItem ||
+        slideshowState ||
+        viewerItemId ||
+        activeTab !== "photos"
+    );
+    setAndroidCanNavigateBack(canHandleBack);
+
+    window.__kromaHandleAndroidBack = () => {
+      if (showAndroidModal) {
+        setShowAndroidModal(false);
+        return true;
+      }
+      if (detailsContext) {
+        setDetailsContext(null);
+        return true;
+      }
+      if (cutoutContext) {
+        setCutoutContext(null);
+        return true;
+      }
+      if (editorItem) {
+        setEditorItem(null);
+        return true;
+      }
+      if (slideshowState) {
+        setSlideshowState(null);
+        return true;
+      }
+      if (viewerItemId) {
+        setViewerItemId(null);
+        return true;
+      }
+      if (activeTab !== "photos") {
+        setActiveTab("photos");
+        return true;
+      }
+      return false;
+    };
+
+    return () => {
+      delete window.__kromaHandleAndroidBack;
+    };
+  }, [
+    activeTab,
+    cutoutContext,
+    detailsContext,
+    editorItem,
+    showAndroidModal,
+    slideshowState,
+    viewerItemId,
+  ]);
 
   const showToast = useCallback((type: "info" | "error", text: string) => {
     setBannerMessage({ type, text });
@@ -316,11 +480,25 @@ export default function App() {
     setMedia((prev) => prev.map((m) => (m.id === id ? updated : m)));
   };
 
+  const markDeviceItemsHidden = (ids: string[]) => {
+    const deviceIds = ids.filter((id) => id.startsWith("device_"));
+    if (deviceIds.length === 0) return;
+    try {
+      const raw = localStorage.getItem("kroma_hidden_device_ids");
+      const current = new Set<string>(raw ? JSON.parse(raw) : []);
+      deviceIds.forEach((id) => current.add(id));
+      localStorage.setItem("kroma_hidden_device_ids", JSON.stringify(Array.from(current)));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
   const handleDeleteMedia = async (id: string) => {
     const target = media.find((m) => m.id === id);
     if (target?.src.startsWith("blob:")) {
       URL.revokeObjectURL(target.src);
     }
+    markDeviceItemsHidden([id]);
     await removeMediaItem(id);
     setMedia((prev) => prev.filter((m) => m.id !== id));
     if (viewerItemId === id) setViewerItemId(null);
@@ -354,6 +532,7 @@ export default function App() {
       }
       await removeMediaItem(id);
     }
+    markDeviceItemsHidden(ids);
     setMedia((prev) => prev.filter((m) => !ids.includes(m.id)));
     showToast("info", `Deleted ${ids.length} item(s).`);
   };
@@ -567,94 +746,6 @@ export default function App() {
     );
   };
 
-  const handleScanGalleryWithAi = async () => {
-    const photos = media.filter(
-      (m) => m.type === "photo" && m.isPreviewable !== false && !m.isVaulted
-    );
-    if (photos.length === 0) return;
-
-    const candidates = photos.filter((m) => !m.detectedFaces || m.detectedFaces.length === 0);
-    const targets = candidates.length > 0 ? candidates : photos.slice(0, 4);
-
-    setScanningAi(true);
-    let workingProfiles = [...profiles];
-    let addedAngles = 0;
-
-    try {
-      for (let i = 0; i < targets.length; i++) {
-        const photo = targets[i];
-        setScanProgressLabel(`Scanning ${i + 1} / ${targets.length}...`);
-        const res = await analyzeMediaFacesWithAi(photo.src, workingProfiles);
-        if (res.faces.length === 0) continue;
-
-        await handleUpdateMediaFaces(photo.id, res.faces, res.sceneTags);
-
-        for (const face of res.faces) {
-          const cutout = await generateFeatheredFaceCutout(photo.src, face.boundingBox, {
-            hardnessPercent: 65,
-            featherRadiusPx: 24,
-            paddingRatio: 0.14,
-            maskMode: "face_mask",
-            headContour: face.headContour,
-            faceMaskContour: face.faceMaskContour,
-            yawDeg: face.yawDeg,
-          });
-
-          let pid = face.profileId;
-          if (!pid) {
-            pid = `profile_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            const created: FaceProfile = {
-              id: pid,
-              name: face.suggestedName || `Person ${workingProfiles.length + 1}`,
-              descriptorSummary: face.descriptorSummary,
-              coverCutoutUrl: cutout.cutoutDataUrl,
-              createdAt: Date.now(),
-              updatedAt: Date.now(),
-            };
-            await saveFaceProfile(created);
-            workingProfiles = [created, ...workingProfiles];
-            setProfiles((prev) => [created, ...prev]);
-          }
-
-          const angleRec: FaceAngleRecord = {
-            id: `angle_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            profileId: pid,
-            sourceMediaId: photo.id,
-            angleCategory: face.angleCategory,
-            yawDeg: face.yawDeg,
-            pitchDeg: face.pitchDeg,
-            rollDeg: face.rollDeg,
-            hardnessPercent: 65,
-            featherRadiusPx: 24,
-            maskMode: "face_mask",
-            cutoutDataUrl: cutout.cutoutDataUrl,
-            originalCropUrl: cutout.originalCropUrl,
-            boundingBox: face.boundingBox,
-            capturedAt: Date.now(),
-          };
-          await saveFaceAngle(angleRec);
-          setAngles((prev) => [angleRec, ...prev]);
-          addedAngles += 1;
-        }
-      }
-
-      showToast(
-        "info",
-        addedAngles > 0
-          ? `AI detected & collected ${addedAngles} 65%-hardness face angle(s).`
-          : "AI scan complete. No new faces found."
-      );
-    } catch (err: unknown) {
-      showToast(
-        "error",
-        err instanceof Error ? err.message : "AI face scan encountered an error."
-      );
-    } finally {
-      setScanningAi(false);
-      setScanProgressLabel(null);
-    }
-  };
-
   const navItems: Array<{ id: MainTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: "photos", label: "Photos", icon: Images },
     { id: "folders", label: "Folders", icon: FolderOpen },
@@ -711,7 +802,7 @@ export default function App() {
       />
 
       {/* Strict 3-Zone Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-black/10 bg-[#F7F7F5]/92 backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/92">
+      <header className="sticky top-0 z-30 border-b border-black/10 bg-[#F7F7F5]/92 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/92">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-8 px-4 md:px-6">
           {/* Zone 1: Brand Wordmark */}
           <button
@@ -788,8 +879,65 @@ export default function App() {
         ) : (
           <>
             {activeTab === "photos" && (
-              <PhotosView
-                media={media}
+              <>
+                {isAndroidApp && (
+                  <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/10 bg-white px-4 py-3 dark:border-white/10 dark:bg-[#111216]">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#2563EB]/15 text-[#2563EB] dark:text-[#60A5FA]">
+                        <Smartphone className="h-5 w-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
+                          {devicePermissionGranted
+                            ? "Phone Gallery Connected"
+                            : "Load Your Phone Photos & Videos"}
+                        </p>
+                        <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {devicePermissionGranted
+                            ? "Real device albums, offline face masks, native share & downloads active"
+                            : "Grant media permission to browse Camera, Screenshots & Albums directly"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {devicePermissionGranted ? (
+                      <button
+                        type="button"
+                        disabled={syncingDeviceMedia}
+                        onClick={() => syncAndroidGallery(media, folders)}
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-black/10 bg-zinc-50 px-3.5 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-100 dark:border-white/15 dark:bg-white/[0.05] dark:text-white dark:hover:bg-white/10 whitespace-nowrap disabled:opacity-50"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${syncingDeviceMedia ? "animate-spin" : ""}`}
+                        />
+                        <span>{syncingDeviceMedia ? "Syncing..." : "Sync Phone"}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const granted = await requestAndroidMediaPermission();
+                          setDevicePermissionGranted(granted);
+                          if (granted) {
+                            await syncAndroidGallery(media, folders);
+                            showToast("info", "Loaded photos & videos from phone gallery.");
+                          } else {
+                            showToast(
+                              "error",
+                              "Media permission is required to browse phone albums."
+                            );
+                          }
+                        }}
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
+                      >
+                        <span>Allow Gallery Access</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <PhotosView
+                  media={media}
                 folders={folders}
                 filter={filter}
                 onChangeFilter={(patch) =>
@@ -815,7 +963,8 @@ export default function App() {
                 }
                 onOpenEditor={(item) => setEditorItem(item)}
                 onOpenFaceCutout={(item) => setCutoutContext({ item })}
-              />
+                />
+              </>
             )}
 
             {activeTab === "folders" && (
@@ -862,11 +1011,9 @@ export default function App() {
                 profiles={profiles}
                 angles={angles}
                 media={media}
-                scanningAi={scanningAi}
-                scanProgressLabel={scanProgressLabel}
                 focusedProfileId={focusedFaceProfileId}
                 onClearFocusedProfile={() => setFocusedFaceProfileId(null)}
-                onScanGalleryWithAi={handleScanGalleryWithAi}
+                onUpdateMediaFaces={handleUpdateMediaFaces}
                 onCreateProfile={async (name, notes) => {
                   const p: FaceProfile = {
                     id: `profile_${Date.now()}`,
@@ -901,11 +1048,17 @@ export default function App() {
                   await removeFaceAngle(angleId);
                   setAngles((prev) => prev.filter((a) => a.id !== angleId));
                 }}
-                onOpenCutoutFromPhoto={(item, targetProfileId, targetAngle) => {
+                onOpenCutoutFromPhoto={(
+                  item,
+                  targetProfileId,
+                  targetAngle,
+                  targetFaceId
+                ) => {
                   setCutoutContext({
                     item,
                     profileId: targetProfileId,
                     angle: targetAngle,
+                    faceId: targetFaceId,
                   });
                 }}
               />
@@ -967,9 +1120,9 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Mobile Ergonomic Thumb-Zone Bottom Tab Bar (<= 15% viewport height combined with header) */}
+      {/* Mobile Ergonomic Thumb-Zone Bottom Tab Bar */}
       <nav
-        className="fixed bottom-0 left-0 right-0 z-30 grid h-16 grid-cols-5 border-t border-black/10 bg-[#F7F7F5]/95 backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/95 md:hidden"
+        className="fixed bottom-0 left-0 right-0 z-30 grid min-h-16 grid-cols-5 border-t border-black/10 bg-[#F7F7F5]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/95 md:hidden"
         aria-label="Primary Mobile Navigation"
       >
         {navItems.map((nav) => {
@@ -1059,6 +1212,7 @@ export default function App() {
           profiles={profiles}
           initialProfileId={cutoutContext.profileId}
           initialAngle={cutoutContext.angle}
+          initialFaceId={cutoutContext.faceId}
           onClose={() => setCutoutContext(null)}
           onUpdateMediaFaces={handleUpdateMediaFaces}
           onSaveAngleToProfile={handleSaveAngleToProfile}

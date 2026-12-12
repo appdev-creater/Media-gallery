@@ -33,6 +33,8 @@ export const MediaThumb: React.FC<MediaThumbProps> = ({
           <img
             src={item.thumbnailSrc}
             alt={item.title}
+            loading="lazy"
+            decoding="async"
             className={`h-full w-full object-cover ${
               hoverZoom ? "transition-transform duration-300 group-hover:scale-105" : ""
             }`}
@@ -96,8 +98,10 @@ export const MediaThumb: React.FC<MediaThumbProps> = ({
 
   return (
     <img
-      src={item.src}
+      src={item.thumbnailSrc || item.src}
       alt={item.title}
+      loading="lazy"
+      decoding="async"
       referrerPolicy="no-referrer"
       style={{ filter: buildCssFilterString(item.edits) }}
       className={`h-full w-full object-cover ${

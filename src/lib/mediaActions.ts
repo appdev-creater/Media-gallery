@@ -1,6 +1,7 @@
 import JSZip from "jszip";
 import { MediaItem } from "../types/gallery";
 import { triggerBlobDownload } from "./zipExporter";
+import { isAndroidNativeApp, shareBlobViaAndroidBridge } from "./androidBridge";
 
 function sanitizeFileSegment(text: string): string {
   return (
@@ -121,6 +122,38 @@ export async function shareMediaItems(items: MediaItem[]): Promise<{
   }
 
   try {
+    if (isAndroidNativeApp()) {
+      if (items.length === 1) {
+        const blob = await mediaItemToBlob(items[0]);
+        const ok = await shareBlobViaAndroidBridge(
+          blob,
+          getMediaFileName(items[0]),
+          items[0].title
+        );
+        if (ok) {
+          return { status: "shared", message: `Opened share sheet for "${items[0].title}".` };
+        }
+      } else {
+        const zip = new JSZip();
+        for (const item of items) {
+          const blob = await mediaItemToBlob(item);
+          zip.file(getMediaFileName(item), blob);
+        }
+        const zipBlob = await zip.generateAsync({ type: "blob", compression: "DEFLATE" });
+        const ok = await shareBlobViaAndroidBridge(
+          zipBlob,
+          `kroma_shared_${items.length}_files.zip`,
+          `Share ${items.length} files`
+        );
+        if (ok) {
+          return {
+            status: "shared",
+            message: `Opened share sheet for ${items.length} files.`,
+          };
+        }
+      }
+    }
+
     const files: File[] = [];
     for (const item of items) {
       const blob = await mediaItemToBlob(item);

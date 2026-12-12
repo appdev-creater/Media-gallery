@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Archive,
   ArrowLeft,
+  Check,
   ChevronRight,
   Download,
   Edit3,
@@ -10,8 +11,10 @@ import {
   Loader2,
   Plus,
   ScanFace,
+  Search,
   Trash2,
   UserPlus,
+  X,
 } from "lucide-react";
 import {
   FACE_ANGLE_SLOTS,
@@ -22,16 +25,20 @@ import {
   ViewLayoutMode,
 } from "../types/gallery";
 import { exportAllProfilesZip, exportProfileAnglesZip } from "../lib/zipExporter";
+import { analyzeMediaFacesWithAi } from "../lib/faceAnalysisClient";
+import { isAndroidNativeApp, saveDataUrlViaAndroidBridge } from "../lib/androidBridge";
 
 interface FacesViewProps {
   profiles: FaceProfile[];
   angles: FaceAngleRecord[];
   media: MediaItem[];
-  scanningAi: boolean;
-  scanProgressLabel: string | null;
   focusedProfileId?: string | null;
   onClearFocusedProfile?: () => void;
-  onScanGalleryWithAi: () => Promise<void>;
+  onUpdateMediaFaces: (
+    mediaId: string,
+    faces: NonNullable<MediaItem["detectedFaces"]>,
+    tags?: string[]
+  ) => Promise<void>;
   onCreateProfile: (name: string, notes: string) => Promise<void>;
   onRenameProfile: (id: string, name: string) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
@@ -39,19 +46,25 @@ interface FacesViewProps {
   onOpenCutoutFromPhoto: (
     item: MediaItem,
     targetProfileId?: string,
-    targetAngle?: FaceAngleCategory
+    targetAngle?: FaceAngleCategory,
+    targetFaceId?: string
   ) => void;
+}
+
+interface MaskPickerState {
+  mode: "general" | "profile_slot";
+  profileId?: string;
+  profileName?: string;
+  angleSlot?: FaceAngleCategory;
 }
 
 export const FacesView: React.FC<FacesViewProps> = ({
   profiles,
   angles,
   media,
-  scanningAi,
-  scanProgressLabel,
   focusedProfileId,
   onClearFocusedProfile,
-  onScanGalleryWithAi,
+  onUpdateMediaFaces,
   onCreateProfile,
   onRenameProfile,
   onDeleteProfile,
@@ -69,7 +82,14 @@ export const FacesView: React.FC<FacesViewProps> = ({
   const [editingName, setEditingName] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [exportingZip, setExportingZip] = useState(false);
-  const [pickPhotoForSlot, setPickPhotoForSlot] = useState<FaceAngleCategory | null>(null);
+
+  // Photo & Selected-Face Picker state
+  const [maskPicker, setMaskPicker] = useState<MaskPickerState | null>(null);
+  const [photoQuery, setPhotoQuery] = useState("");
+  const [pickedPhotoId, setPickedPhotoId] = useState<string | null>(null);
+  const [selectedFaceId, setSelectedFaceId] = useState<string | null>(null);
+  const [detectingPhotoFaces, setDetectingPhotoFaces] = useState(false);
+  const [pickerError, setPickerError] = useState<string | null>(null);
 
   useEffect(() => {
     if (focusedProfileId) {
@@ -97,6 +117,80 @@ export const FacesView: React.FC<FacesViewProps> = ({
       ),
     [media]
   );
+
+  const filteredPickerPhotos = useMemo(() => {
+    const q = photoQuery.trim().toLowerCase();
+    if (!q) return availablePhotos;
+    return availablePhotos.filter(
+      (m) =>
+        m.title.toLowerCase().includes(q) ||
+        m.tags.some((t) => t.toLowerCase().includes(q))
+    );
+  }, [availablePhotos, photoQuery]);
+
+  const pickedPhoto = useMemo(
+    () => availablePhotos.find((m) => m.id === pickedPhotoId) ?? null,
+    [availablePhotos, pickedPhotoId]
+  );
+
+  const openMaskPicker = (next: MaskPickerState) => {
+    setMaskPicker(next);
+    setPhotoQuery("");
+    setPickedPhotoId(null);
+    setSelectedFaceId(null);
+    setPickerError(null);
+  };
+
+  const closeMaskPicker = () => {
+    setMaskPicker(null);
+    setPickedPhotoId(null);
+    setSelectedFaceId(null);
+    setPickerError(null);
+  };
+
+  const handleChoosePhotoInPicker = (photo: MediaItem) => {
+    setPickedPhotoId(photo.id);
+    setSelectedFaceId(photo.detectedFaces?.[0]?.id ?? null);
+    setPickerError(null);
+  };
+
+  const handleDetectFacesOnSelectedPhoto = async () => {
+    if (!pickedPhoto) return;
+    setDetectingPhotoFaces(true);
+    setPickerError(null);
+    try {
+      const res = await analyzeMediaFacesWithAi(pickedPhoto.src, profiles);
+      if (res.faces.length === 0) {
+        setPickerError(
+          "No faces were detected automatically in this photo. You can open Studio to trace the face manually."
+        );
+        return;
+      }
+      await onUpdateMediaFaces(pickedPhoto.id, res.faces, res.sceneTags);
+      setSelectedFaceId(res.faces[0].id);
+    } catch (err: unknown) {
+      setPickerError(
+        err instanceof Error
+          ? err.message
+          : "Could not detect faces in this photo. You can still trace manually in Studio."
+      );
+    } finally {
+      setDetectingPhotoFaces(false);
+    }
+  };
+
+  const handleLaunchCutoutForSelectedFace = (faceId?: string | null) => {
+    if (!pickedPhoto || !maskPicker) return;
+    const targetProfileId = maskPicker.profileId;
+    const targetAngle = maskPicker.angleSlot;
+    closeMaskPicker();
+    onOpenCutoutFromPhoto(
+      pickedPhoto,
+      targetProfileId,
+      targetAngle,
+      faceId ?? undefined
+    );
+  };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -216,7 +310,14 @@ export const FacesView: React.FC<FacesViewProps> = ({
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setPickPhotoForSlot("Front")}
+              onClick={() =>
+                openMaskPicker({
+                  mode: "profile_slot",
+                  profileId: selectedProfile.id,
+                  profileName: selectedProfile.name,
+                  angleSlot: "Front",
+                })
+              }
               className="flex min-h-[44px] items-center gap-2 rounded-xl border border-black/10 bg-white px-4 text-xs font-medium text-zinc-900 transition-colors hover:bg-zinc-100 dark:border-white/10 dark:bg-[#111216] dark:text-zinc-100 dark:hover:bg-white/10 whitespace-nowrap"
             >
               <Plus className="h-4 w-4" />
@@ -295,20 +396,44 @@ export const FacesView: React.FC<FacesViewProps> = ({
                             {primaryRecord.hardnessPercent}% hard · {primaryRecord.yawDeg}°
                           </div>
                         </div>
-                        <a
-                          href={primaryRecord.cutoutDataUrl}
-                          download={`${selectedProfile.name.toLowerCase().replace(/\s+/g, "_")}_${slot.toLowerCase().replace(/\s+/g, "_")}.png`}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fileName = `${selectedProfile.name.toLowerCase().replace(/\s+/g, "_")}_${slot.toLowerCase().replace(/\s+/g, "_")}.png`;
+                            if (isAndroidNativeApp()) {
+                              saveDataUrlViaAndroidBridge(
+                                primaryRecord.cutoutDataUrl,
+                                fileName,
+                                "image/png"
+                              );
+                              return;
+                            }
+                            const a = document.createElement("a");
+                            a.href = primaryRecord.cutoutDataUrl;
+                            a.download = fileName;
+                            document.body.appendChild(a);
+                            a.click();
+                            a.remove();
+                          }}
                           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-black/5 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
                           title="Download PNG cutout"
+                          aria-label="Download PNG cutout"
                         >
                           <Download className="h-4 w-4" />
-                        </a>
+                        </button>
                       </div>
                     </>
                   ) : (
                     <button
                       type="button"
-                      onClick={() => setPickPhotoForSlot(slot)}
+                      onClick={() =>
+                        openMaskPicker({
+                          mode: "profile_slot",
+                          profileId: selectedProfile.id,
+                          profileName: selectedProfile.name,
+                          angleSlot: slot,
+                        })
+                      }
                       className="flex aspect-square flex-col items-center justify-center gap-2 p-4 text-center transition-colors hover:bg-black/[0.03] dark:hover:bg-white/[0.03]"
                     >
                       <div className="flex h-10 w-10 items-center justify-center rounded-full border border-dashed border-zinc-400/50 text-zinc-400">
@@ -361,56 +486,309 @@ export const FacesView: React.FC<FacesViewProps> = ({
           </section>
         )}
 
-        {/* Photo Picker Drawer for Assigning a Missing Angle Slot */}
-        {pickPhotoForSlot && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
-            <div className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#111216] text-white shadow-2xl">
-              <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
-                <div>
-                  <h3 className="text-sm font-semibold">
-                    Select Photo for {selectedProfile.name} · {pickPhotoForSlot}
-                  </h3>
-                  <p className="text-xs text-zinc-400">
-                    Choose any photo to create a 65% hardness feathered cutout
-                  </p>
-                </div>
+        {maskPicker && renderMaskPickerModal()}
+      </div>
+    );
+  }
+
+  function renderMaskPickerModal() {
+    if (!maskPicker) return null;
+    const pickedFaces = pickedPhoto?.detectedFaces ?? [];
+    const activeFace =
+      pickedFaces.find((f) => f.id === selectedFaceId) ?? pickedFaces[0] ?? null;
+
+    return (
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Make Face Mask for Selected Face"
+      >
+        <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-black/10 bg-white text-zinc-900 shadow-2xl dark:border-white/15 dark:bg-[#111216] dark:text-white">
+          {/* Header */}
+          <div className="flex items-center justify-between gap-3 border-b border-black/10 px-5 py-4 dark:border-white/10">
+            <div className="flex items-center gap-3 min-w-0">
+              {pickedPhoto && (
                 <button
                   type="button"
-                  onClick={() => setPickPhotoForSlot(null)}
-                  className="rounded-lg px-3 py-1.5 text-xs text-zinc-300 hover:bg-white/10"
+                  onClick={() => {
+                    setPickedPhotoId(null);
+                    setSelectedFaceId(null);
+                    setPickerError(null);
+                  }}
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-black/10 text-zinc-700 transition-colors hover:bg-black/5 dark:border-white/10 dark:text-zinc-200 dark:hover:bg-white/10"
+                  aria-label="Back to gallery photos"
                 >
-                  Cancel
+                  <ArrowLeft className="h-4 w-4" />
                 </button>
-              </div>
-              <div className="grid grid-cols-3 gap-3 overflow-y-auto p-5 sm:grid-cols-4">
-                {availablePhotos.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => {
-                      const slot = pickPhotoForSlot;
-                      setPickPhotoForSlot(null);
-                      onOpenCutoutFromPhoto(m, selectedProfile.id, slot);
-                    }}
-                    className="group overflow-hidden rounded-xl border border-white/10 bg-black text-left transition-all hover:border-[#2563EB]"
-                  >
-                    <div className="aspect-[3/4] overflow-hidden">
-                      <img
-                        src={m.src}
-                        alt={m.title}
-                        referrerPolicy="no-referrer"
-                        className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                      />
-                    </div>
-                    <div className="truncate px-2 py-1.5 text-[11px] text-zinc-300">
-                      {m.title}
-                    </div>
-                  </button>
-                ))}
+              )}
+              <div className="min-w-0">
+                <h3 className="truncate text-sm font-semibold">
+                  {pickedPhoto
+                    ? `Select Face in "${pickedPhoto.title}"`
+                    : maskPicker.mode === "profile_slot"
+                      ? `Select Photo for ${maskPicker.profileName} · ${maskPicker.angleSlot}`
+                      : "Make Face Mask · Choose Photo & Face"}
+                </h3>
+                <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+                  {pickedPhoto
+                    ? "Click a detected face or trace manually to create a 65% hardness face mask"
+                    : "Choose a photo from your gallery to select the face you want to mask"}
+                </p>
               </div>
             </div>
+
+            <button
+              type="button"
+              onClick={closeMaskPicker}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-black/5 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-white/10 dark:hover:text-white"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-        )}
+
+          {/* Body */}
+          {!pickedPhoto ? (
+            <div className="flex flex-1 flex-col overflow-hidden">
+              <div className="border-b border-black/10 px-5 py-3 dark:border-white/10">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
+                  <input
+                    type="text"
+                    value={photoQuery}
+                    onChange={(e) => setPhotoQuery(e.target.value)}
+                    placeholder="Search photos by name or tag..."
+                    className="h-10 w-full rounded-xl border border-black/10 bg-zinc-50 pl-9 pr-3 text-xs text-zinc-900 placeholder:text-zinc-500 focus:border-[#2563EB] focus:outline-none dark:border-white/10 dark:bg-[#181B22] dark:text-white"
+                  />
+                </div>
+              </div>
+
+              {filteredPickerPhotos.length === 0 ? (
+                <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
+                  <ScanFace className="h-8 w-8 text-zinc-400" />
+                  <p className="mt-3 text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                    No matching photos found
+                  </p>
+                  <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                    Import a portrait photo into your gallery or clear the search query.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-3 overflow-y-auto p-5 sm:grid-cols-3 md:grid-cols-4">
+                  {filteredPickerPhotos.map((m) => {
+                    const faceCount = m.detectedFaces?.length ?? 0;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => handleChoosePhotoInPicker(m)}
+                        className="group overflow-hidden rounded-xl border border-black/10 bg-zinc-50 text-left transition-all hover:border-[#2563EB] dark:border-white/10 dark:bg-black"
+                      >
+                        <div className="aspect-[3/4] overflow-hidden">
+                          <img
+                            src={m.src}
+                            alt={m.title}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                          />
+                        </div>
+                        <div className="px-2.5 py-2">
+                          <div className="truncate text-xs font-medium text-zinc-900 dark:text-zinc-100">
+                            {m.title}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {faceCount > 0
+                              ? `${faceCount} ${faceCount === 1 ? "face" : "faces"} tagged`
+                              : "Tap to select face"}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
+              {/* Interactive Photo with Selectable Face Regions */}
+              <div className="flex flex-1 items-center justify-center overflow-auto bg-zinc-100 p-5 dark:bg-[#08090C]">
+                <div className="relative inline-block overflow-hidden rounded-xl border border-black/15 bg-black dark:border-white/15">
+                  <img
+                    src={pickedPhoto.src}
+                    alt={pickedPhoto.title}
+                    referrerPolicy="no-referrer"
+                    className="block max-h-[50vh] w-auto max-w-full select-none object-contain"
+                  />
+
+                  {pickedFaces.map((face, idx) => {
+                    const isSelected = activeFace?.id === face.id;
+                    const leftPct = Math.max(0, Math.min(95, face.boundingBox.x / 10));
+                    const topPct = Math.max(0, Math.min(95, face.boundingBox.y / 10));
+                    const widthPct = Math.max(
+                      4,
+                      Math.min(100 - leftPct, face.boundingBox.width / 10)
+                    );
+                    const heightPct = Math.max(
+                      4,
+                      Math.min(100 - topPct, face.boundingBox.height / 10)
+                    );
+                    const matchedProfile = face.profileId
+                      ? profiles.find((p) => p.id === face.profileId)
+                      : undefined;
+
+                    return (
+                      <button
+                        key={face.id}
+                        type="button"
+                        onClick={() => setSelectedFaceId(face.id)}
+                        style={{
+                          left: `${leftPct}%`,
+                          top: `${topPct}%`,
+                          width: `${widthPct}%`,
+                          height: `${heightPct}%`,
+                        }}
+                        className={`absolute rounded-lg border-2 transition-all focus:outline-none ${
+                          isSelected
+                            ? "border-[#2563EB] bg-[#2563EB]/20 shadow-[0_0_0_2px_rgba(255,255,255,0.6)]"
+                            : "border-white/75 bg-black/15 hover:border-[#60A5FA]"
+                        }`}
+                        aria-label={`Select Face ${idx + 1}`}
+                      >
+                        <span
+                          className={`absolute -top-6 left-0 rounded px-1.5 py-0.5 text-[10px] font-semibold whitespace-nowrap ${
+                            isSelected
+                              ? "bg-[#2563EB] text-white"
+                              : "bg-black/80 text-zinc-100"
+                          }`}
+                        >
+                          {matchedProfile?.name || face.suggestedName || `Face ${idx + 1}`}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Face Selection Sidebar */}
+              <div className="flex w-full shrink-0 flex-col justify-between border-t border-black/10 p-5 md:w-80 md:border-l md:border-t-0 dark:border-white/10">
+                <div className="space-y-4 overflow-y-auto">
+                  {pickerError && (
+                    <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+                      {pickerError}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-zinc-900 dark:text-white">
+                      Faces in This Photo ({pickedFaces.length})
+                    </span>
+                    <button
+                      type="button"
+                      disabled={detectingPhotoFaces}
+                      onClick={handleDetectFacesOnSelectedPhoto}
+                      className="flex h-9 items-center gap-1.5 rounded-lg border border-black/10 px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-black/5 dark:border-white/15 dark:text-zinc-200 dark:hover:bg-white/10 whitespace-nowrap disabled:opacity-50"
+                    >
+                      {detectingPhotoFaces ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ScanFace className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                      )}
+                      <span>
+                        {detectingPhotoFaces
+                          ? "Detecting..."
+                          : pickedFaces.length > 0
+                            ? "Re-detect"
+                            : "Find Faces"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {pickedFaces.length > 0 ? (
+                    <div className="space-y-2">
+                      {pickedFaces.map((face, idx) => {
+                        const isSelected = activeFace?.id === face.id;
+                        const matchedProfile = face.profileId
+                          ? profiles.find((p) => p.id === face.profileId)
+                          : undefined;
+
+                        return (
+                          <button
+                            key={face.id}
+                            type="button"
+                            onClick={() => setSelectedFaceId(face.id)}
+                            className={`flex w-full items-start justify-between gap-3 rounded-xl border p-3 text-left transition-colors ${
+                              isSelected
+                                ? "border-[#2563EB] bg-[#2563EB]/10 dark:bg-[#2563EB]/15"
+                                : "border-black/10 bg-zinc-50 hover:border-[#2563EB]/50 dark:border-white/10 dark:bg-white/[0.03]"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
+                                Face {idx + 1} ·{" "}
+                                {matchedProfile?.name ||
+                                  face.suggestedName ||
+                                  face.angleCategory}
+                              </div>
+                              <div className="mt-0.5 font-mono-tabular text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {face.angleCategory} · Yaw {face.yawDeg}°
+                              </div>
+                              <div className="mt-1 line-clamp-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                {face.descriptorSummary}
+                              </div>
+                            </div>
+                            {isSelected && (
+                              <Check className="mt-0.5 h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-dashed border-black/15 p-4 text-center dark:border-white/15">
+                      <p className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                        No face boxes mapped on this photo yet.
+                      </p>
+                      <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                        Tap Find Faces to locate faces in this photo, or trace a face manually in the cutout studio.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-5 space-y-2 border-t border-black/10 pt-4 dark:border-white/10">
+                  {activeFace && (
+                    <button
+                      type="button"
+                      onClick={() => handleLaunchCutoutForSelectedFace(activeFace.id)}
+                      className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
+                    >
+                      <ScanFace className="h-4 w-4" />
+                      <span>Make Face Mask for Selected Face</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleLaunchCutoutForSelectedFace(null)}
+                    className={`flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      activeFace
+                        ? "border border-black/10 bg-white text-zinc-800 hover:bg-zinc-100 dark:border-white/15 dark:bg-white/[0.04] dark:text-zinc-200 dark:hover:bg-white/10"
+                        : "bg-[#2563EB] text-white hover:bg-[#1D4ED8]"
+                    }`}
+                  >
+                    <Edit3 className="h-4 w-4" />
+                    <span>
+                      {activeFace
+                        ? "Trace Custom Face Manually"
+                        : "Open Cutout Studio (Trace Manually)"}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -466,18 +844,12 @@ export const FacesView: React.FC<FacesViewProps> = ({
 
           <button
             type="button"
-            disabled={scanningAi}
-            onClick={onScanGalleryWithAi}
-            className="flex min-h-[44px] items-center gap-2 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap disabled:opacity-60"
+            disabled={availablePhotos.length === 0}
+            onClick={() => openMaskPicker({ mode: "general" })}
+            className="flex min-h-[44px] items-center gap-2 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap disabled:opacity-50"
           >
-            {scanningAi ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <ScanFace className="h-4 w-4" />
-            )}
-            <span>
-              {scanningAi ? scanProgressLabel || "Scanning Gallery..." : "AI Scan Gallery Faces"}
-            </span>
+            <ScanFace className="h-4 w-4" />
+            <span>Make Face Mask</span>
           </button>
 
           <button
@@ -503,14 +875,24 @@ export const FacesView: React.FC<FacesViewProps> = ({
 
       {/* Empty State vs List View vs Grid View */}
       {profiles.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-black/15 py-16 text-center dark:border-white/15">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-black/15 px-6 py-16 text-center dark:border-white/15">
           <ScanFace className="h-9 w-9 text-zinc-400" />
           <p className="mt-3 text-sm font-semibold text-zinc-800 dark:text-zinc-200">
             No face profiles collected yet
           </p>
           <p className="mt-1 max-w-sm text-xs text-zinc-500 dark:text-zinc-400">
-            Run AI Scan Gallery Faces or open any photo to generate 65% hardness feathered cutouts.
+            Select a photo and pick any face to create a 65% hardness feathered face mask.
           </p>
+          {availablePhotos.length > 0 && (
+            <button
+              type="button"
+              onClick={() => openMaskPicker({ mode: "general" })}
+              className="mt-4 flex min-h-[44px] items-center gap-2 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
+            >
+              <ScanFace className="h-4 w-4" />
+              <span>Make Face Mask</span>
+            </button>
+          )}
         </div>
       ) : viewMode === "list" ? (
         <div className="divide-y divide-black/10 overflow-hidden rounded-2xl border border-black/10 bg-white dark:divide-white/10 dark:border-white/10 dark:bg-[#111216]">
@@ -720,6 +1102,8 @@ export const FacesView: React.FC<FacesViewProps> = ({
           </form>
         </div>
       )}
+
+      {maskPicker && renderMaskPickerModal()}
     </div>
   );
 };

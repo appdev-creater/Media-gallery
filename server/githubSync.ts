@@ -1243,7 +1243,7 @@ export function mountGitHubRoutes(app: express.Application): void {
         let lastStatus = 500;
         let lastError = "Failed to trigger workflow";
 
-        for (let attempt = 0; attempt < 3; attempt++) {
+        for (let attempt = 0; attempt < 6; attempt++) {
           const resp = await ghFetch(
             accessToken,
             `/repos/${safeOwner}/${safeRepo}/actions/workflows/${encodeURIComponent(
@@ -1260,8 +1260,8 @@ export function mountGitHubRoutes(app: express.Application): void {
           }
           lastStatus = resp.status;
           lastError = await readGitHubError(resp);
-          if (resp.status === 404 && attempt < 2) {
-            await new Promise((r) => setTimeout(r, 1200));
+          if (resp.status === 404 && attempt < 5) {
+            await new Promise((r) => setTimeout(r, 1500));
             continue;
           }
           break;
