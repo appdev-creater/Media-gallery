@@ -124,6 +124,8 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
   const [selectedFaceId, setSelectedFaceId] = useState<string | null>(
     firstFace?.id ?? null
   );
+  const [mobileCanvasPane, setMobileCanvasPane] = useState<"result" | "source">("result");
+  const [mobileControlTab, setMobileControlTab] = useState<"edge" | "profile" | "nudge">("edge");
 
   useEffect(() => {
     let cancelled = false;
@@ -323,60 +325,62 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
       aria-label="Face Mask Cutout Studio"
     >
       {/* Top Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-white/10 px-3 py-2.5 sm:px-4 sm:py-3 md:px-6">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header className="flex items-center justify-between gap-2 border-b border-white/10 px-3 pb-2.5 pt-[calc(env(safe-area-inset-top)+0.6rem)] sm:px-4 sm:py-3 md:px-6">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
             aria-label="Close studio"
           >
             <X className="h-5 w-5" />
           </button>
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-white md:text-base">
-              Face Mask Cutout Studio
+              Face Cutout
             </h2>
-            <p className="font-mono-tabular truncate text-[11px] text-zinc-400 sm:text-xs">
+            <p className="hidden sm:block font-mono-tabular truncate text-xs text-zinc-400">
               Face Only · {hardnessPercent}% Hardness · {featherRadiusPx}px Feather
             </p>
           </div>
         </div>
 
-        <div className="flex w-full items-center justify-end gap-2 sm:w-auto shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleAiDetect}
             disabled={analyzing}
-            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-3 text-xs font-medium text-white transition-colors hover:bg-white/10 whitespace-nowrap disabled:opacity-50 sm:flex-initial"
+            className="flex h-10 items-center justify-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-3 text-xs font-medium text-white transition-colors hover:bg-white/10 whitespace-nowrap disabled:opacity-50 sm:rounded-lg"
           >
             {analyzing ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
             ) : (
               <ScanFace className="h-3.5 w-3.5 text-[#60A5FA]" />
             )}
-            <span>{analyzing ? "Tracing..." : "AI Trace Face"}</span>
+            <span className="hidden sm:inline">{analyzing ? "Tracing..." : "AI Trace Face"}</span>
+            <span className="sm:hidden">{analyzing ? "..." : "Trace"}</span>
           </button>
 
           <button
             type="button"
             onClick={handleDownloadPng}
             disabled={!cutoutPreviewUrl}
-            className="flex h-10 items-center justify-center gap-1.5 rounded-lg border border-white/15 px-3 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/10 whitespace-nowrap disabled:opacity-50"
+            className="flex h-10 w-10 sm:w-auto items-center justify-center gap-1.5 rounded-full border border-white/15 sm:rounded-lg sm:px-3 text-xs font-medium text-zinc-200 transition-colors hover:bg-white/10 whitespace-nowrap disabled:opacity-50"
             title="Save PNG Cutout"
+            aria-label="Save PNG Cutout"
           >
-            <Download className="h-3.5 w-3.5" />
-            <span>PNG</span>
+            <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+            <span className="hidden sm:inline">PNG</span>
           </button>
 
           <button
             type="button"
             onClick={handleSaveToProfile}
             disabled={saving || !cutoutPreviewUrl}
-            className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap disabled:opacity-50 sm:flex-initial"
+            className="flex h-10 items-center justify-center gap-1.5 rounded-full bg-[#2563EB] px-3.5 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap disabled:opacity-50 sm:rounded-lg"
           >
             <Check className="h-3.5 w-3.5" />
-            <span>{saving ? "Saving..." : "Save Mask"}</span>
+            <span>{saving ? "Saving..." : "Save"}</span>
           </button>
         </div>
       </header>
@@ -384,9 +388,39 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
       {/* Main Split Workspace */}
       <div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
         {/* Preview Canvas Pair */}
-        <div className="flex flex-1 flex-col items-center justify-center gap-6 overflow-y-auto bg-[#050608] p-4 md:p-8 sm:flex-row">
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto bg-[#050608] p-3 md:gap-6 md:p-8 sm:flex-row">
+          {/* Mobile View Switcher (Mask Result vs Editable Points) */}
+          <div className="flex items-center gap-1 rounded-full bg-white/[0.07] p-1 sm:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileCanvasPane("result")}
+              className={`h-8 rounded-full px-3.5 text-xs font-medium transition-colors ${
+                mobileCanvasPane === "result"
+                  ? "bg-[#2563EB] text-white"
+                  : "text-zinc-300"
+              }`}
+            >
+              Cutout Result
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileCanvasPane("source")}
+              className={`h-8 rounded-full px-3.5 text-xs font-medium transition-colors ${
+                mobileCanvasPane === "source"
+                  ? "bg-[#2563EB] text-white"
+                  : "text-zinc-300"
+              }`}
+            >
+              Adjust Points
+            </button>
+          </div>
+
           {/* Source Image + Interactive Draggable Face Contour Handles */}
-          <div className="flex flex-col items-center gap-2">
+          <div
+            className={`flex-col items-center gap-2 ${
+              mobileCanvasPane === "source" ? "flex" : "hidden sm:flex"
+            }`}
+          >
             <span className="text-xs font-medium text-zinc-400">
               Drag points to adjust face boundary
             </span>
@@ -468,9 +502,13 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
           </div>
 
           {/* High-Feathered Face Mask Result + Touch-Up Brush */}
-          <div className="flex flex-col items-center gap-2.5">
+          <div
+            className={`flex-col items-center gap-2.5 ${
+              mobileCanvasPane === "result" ? "flex" : "hidden sm:flex"
+            }`}
+          >
             <span className="font-mono-tabular text-xs font-medium text-zinc-300">
-              Face-Only Cutout · {hardnessPercent}% Hardness · {featherRadiusPx}px Feather
+              {hardnessPercent}% Hardness · {featherRadiusPx}px Feather
             </span>
 
             <div
@@ -557,21 +595,50 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
           </div>
         </div>
 
-        {/* Right Controls Panel */}
-        <aside className="w-full shrink-0 overflow-y-auto border-t border-white/10 bg-[#111318] p-5 lg:w-96 lg:border-l lg:border-t-0">
-          {errorMsg && (
-            <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-              {errorMsg}
-            </div>
-          )}
+        {/* Right / Bottom Controls Panel */}
+        <aside className="flex w-full shrink-0 flex-col border-t border-white/10 bg-[#111318] pb-[env(safe-area-inset-bottom)] lg:w-96 lg:border-l lg:border-t-0 lg:pb-0">
+          {/* Mobile Tab Bar for Cutout Controls */}
+          <div className="grid grid-cols-3 gap-1 border-b border-white/10 p-1.5 lg:hidden">
+            {(
+              [
+                { id: "edge", label: "Edge & Mask" },
+                { id: "profile", label: "Person & Angle" },
+                { id: "nudge", label: "Region Size" },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setMobileControlTab(t.id)}
+                className={`h-9 rounded-lg text-xs font-medium transition-colors ${
+                  mobileControlTab === t.id
+                    ? "bg-[#2563EB] text-white"
+                    : "text-zinc-400"
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
 
-          {/* Face Mask Scope & High Feather Controls */}
-          <div className="space-y-4 border-b border-white/10 pb-5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-semibold text-white">
-                <SlidersHorizontal className="h-3.5 w-3.5 text-[#60A5FA]" />
-                <span>Face Mask & Feathering</span>
+          <div className="max-h-[34vh] overflow-y-auto p-4 lg:max-h-none lg:flex-1 lg:p-5">
+            {errorMsg && (
+              <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                {errorMsg}
               </div>
+            )}
+
+            {/* Face Mask Scope & High Feather Controls */}
+            <div
+              className={`space-y-4 lg:border-b lg:border-white/10 lg:pb-5 ${
+                mobileControlTab === "edge" ? "block" : "hidden lg:block"
+              }`}
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#60A5FA]" />
+                  <span>Face Mask & Feathering</span>
+                </div>
               <button
                 type="button"
                 onClick={() => {
@@ -674,7 +741,11 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
           </div>
 
           {/* Profile & Angle Assignment */}
-          <div className="space-y-3 border-b border-white/10 py-5">
+          <div
+            className={`space-y-3 lg:border-b lg:border-white/10 lg:py-5 ${
+              mobileControlTab === "profile" ? "block" : "hidden lg:block"
+            }`}
+          >
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-white">Target Person Profile</label>
               <button
@@ -734,7 +805,11 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
           </div>
 
           {/* Quick Region Shift */}
-          <div className="space-y-3 pt-5">
+          <div
+            className={`space-y-3 lg:pt-5 ${
+              mobileControlTab === "nudge" ? "block" : "hidden lg:block"
+            }`}
+          >
             <div className="flex items-center justify-between text-xs font-semibold text-white">
               <span>Quick Contour Nudge</span>
               <span className="font-mono-tabular text-[11px] font-normal text-zinc-400">
@@ -777,6 +852,7 @@ export const FaceCutoutStudioModal: React.FC<FaceCutoutStudioModalProps> = ({
                 className="h-2 w-full cursor-pointer accent-[#2563EB]"
               />
             </div>
+          </div>
           </div>
         </aside>
       </div>

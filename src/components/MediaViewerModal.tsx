@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
   Image as ImageIcon,
   Info,
   Lock,
+  MoreVertical,
   Music,
   Play,
   Plus,
@@ -81,6 +83,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   const [immersive, setImmersive] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
   const [showMoveMenu, setShowMoveMenu] = useState(false);
+  const [showMoreSheet, setShowMoreSheet] = useState(false);
   const [showFaceBoxes, setShowFaceBoxes] = useState(false);
   const [videoError, setVideoError] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -117,6 +120,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
   useEffect(() => {
     resetZoom();
     setShowMoveMenu(false);
+    setShowMoreSheet(false);
     setVideoError(false);
     setEditingTitle(false);
     setTitleDraft(item.title);
@@ -588,31 +592,42 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
     >
       {/* Top Action Bar (auto-hides in immersive mode) */}
       <div
-        className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-4 border-b border-white/10 bg-black/75 px-4 py-3 backdrop-blur-md transition-all duration-200 md:px-6 ${
+        className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/50 to-transparent px-2.5 pb-4 pt-[calc(env(safe-area-inset-top)+0.6rem)] transition-all duration-200 md:border-b md:border-white/10 md:bg-black/75 md:px-6 md:py-3 md:backdrop-blur-md ${
           immersive
             ? "pointer-events-none -translate-y-full opacity-0"
             : "translate-y-0 opacity-100"
         }`}
       >
-        <div className="min-w-0">
-          <h2 className="truncate text-sm font-semibold text-white md:text-base">
-            {item.title}
-          </h2>
-          <p className="font-mono-tabular truncate text-xs text-zinc-400">
-            {folderName} ·{" "}
-            {item.type === "audio" || item.type === "file" || item.isPreviewable === false
-              ? extLabel
-              : `${item.width} × ${item.height}`}
-            {item.durationSec ? ` · ${formatDuration(item.durationSec)}` : ""}
-            {" · "}
-            {formatBytes(item.sizeBytes)}
-            {isPreviewablePhoto ? ` · ${Math.round(scale * 100)}%` : ""}
-          </p>
+        <div className="flex min-w-0 items-center gap-1.5 md:gap-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white transition-colors hover:bg-white/15 md:hidden"
+            aria-label="Back to gallery"
+          >
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-semibold text-white md:text-base">
+              {item.title}
+            </h2>
+            <p className="font-mono-tabular truncate text-[11px] text-zinc-300 md:text-xs md:text-zinc-400">
+              {folderName} ·{" "}
+              {item.type === "audio" || item.type === "file" || item.isPreviewable === false
+                ? extLabel
+                : `${item.width} × ${item.height}`}
+              {item.durationSec ? ` · ${formatDuration(item.durationSec)}` : ""}
+              {" · "}
+              {formatBytes(item.sizeBytes)}
+              {isPreviewablePhoto && scale > 1 ? ` · ${Math.round(scale * 100)}%` : ""}
+            </p>
+          </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           {isPreviewablePhoto && (
-            <>
+            <div className="hidden md:flex items-center gap-1">
               <button
                 type="button"
                 onClick={() => setScale((s) => Math.max(1, +(s - 0.5).toFixed(2)))}
@@ -639,24 +654,45 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
                   Fit
                 </button>
               )}
-            </>
+            </div>
+          )}
+
+          {isPreviewablePhoto && scale > 1 && (
+            <button
+              type="button"
+              onClick={resetZoom}
+              className="flex h-9 items-center gap-1 rounded-full bg-white/15 px-3 text-xs font-medium text-white backdrop-blur-sm md:hidden"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Fit</span>
+            </button>
           )}
 
           <button
             type="button"
             onClick={() => setShowInfo((v) => !v)}
-            className={`flex h-10 w-10 items-center justify-center rounded-lg transition-colors ${
-              showInfo ? "bg-[#2563EB] text-white" : "text-zinc-300 hover:bg-white/10 hover:text-white"
+            className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
+              showInfo ? "bg-[#2563EB] text-white" : "text-zinc-200 hover:bg-white/15 hover:text-white"
             }`}
-            title="EXIF & Details"
+            title="Details"
+            aria-label="Details"
           >
-            <Info className="h-4 w-4" />
+            <Info className="h-5 w-5 md:h-4 md:w-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowMoreSheet(true)}
+            className="flex h-11 w-11 items-center justify-center rounded-full text-zinc-200 transition-colors hover:bg-white/15 hover:text-white md:hidden"
+            aria-label="More options"
+          >
+            <MoreVertical className="h-5 w-5" />
           </button>
 
           <button
             type="button"
             onClick={onClose}
-            className="flex h-10 w-10 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
+            className="hidden md:flex h-10 w-10 items-center justify-center rounded-lg text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
             title="Close (Esc)"
           >
             <X className="h-5 w-5" />
@@ -827,7 +863,7 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
           )}
 
           {!immersive && isPreviewablePhoto && scale === 1 && !showInfo && (
-            <div className="pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/60 px-3 py-1 text-[11px] text-zinc-300 backdrop-blur-sm">
+            <div className="hidden md:block pointer-events-none absolute bottom-20 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md bg-black/60 px-3 py-1 text-[11px] text-zinc-300 backdrop-blur-sm">
               Tap to hide bars · Swipe for next · Pinch or double-tap to zoom
             </div>
           )}
@@ -854,16 +890,146 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
         </div>
       )}
 
+      {/* Mobile More Actions & Move Folder Bottom Sheet */}
+      {showMoreSheet && (
+        <div
+          className="fixed inset-0 z-40 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={() => {
+            setShowMoreSheet(false);
+            setShowMoveMenu(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-h-[78vh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#121318] px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-3 shadow-2xl"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/25" />
+
+            {showMoveMenu ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between px-1 pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowMoveMenu(false)}
+                    className="flex items-center gap-1.5 text-xs font-medium text-[#60A5FA]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    <span>Back</span>
+                  </button>
+                  <span className="text-sm font-semibold text-white">Move to Folder</span>
+                  <span className="w-10" />
+                </div>
+                <div className="space-y-1.5">
+                  {folders.map((folder) => (
+                    <button
+                      key={folder.id}
+                      type="button"
+                      onClick={() => {
+                        onMoveFolder(item.id, folder.id);
+                        setShowMoveMenu(false);
+                        setShowMoreSheet(false);
+                      }}
+                      className={`flex min-h-[48px] w-full items-center justify-between rounded-2xl px-4 text-left text-sm font-medium transition-colors ${
+                        folder.id === item.folderId
+                          ? "bg-[#2563EB] text-white"
+                          : "bg-white/[0.06] text-zinc-100"
+                      }`}
+                    >
+                      <span className="truncate">{folder.name}</span>
+                      {folder.id === item.folderId && <Check className="h-4 w-4" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="divide-y divide-white/10 overflow-hidden rounded-2xl bg-white/[0.05]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreSheet(false);
+                    onStartSlideshow(item);
+                  }}
+                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+                >
+                  <Play className="h-4 w-4 text-zinc-400" />
+                  <span>Play Slideshow</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowMoveMenu(true)}
+                  className="flex min-h-[50px] w-full items-center justify-between px-4 text-left text-sm font-medium text-white"
+                >
+                  <span className="flex items-center gap-3.5">
+                    <FolderInput className="h-4 w-4 text-zinc-400" />
+                    <span>Move to Folder</span>
+                  </span>
+                  <span className="text-xs text-zinc-400">{folderName}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreSheet(false);
+                    handleDownload();
+                  }}
+                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+                >
+                  <Download className="h-4 w-4 text-zinc-400" />
+                  <span>Save Copy to Device</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreSheet(false);
+                    onDuplicateItem(item.id);
+                  }}
+                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+                >
+                  <Copy className="h-4 w-4 text-zinc-400" />
+                  <span>Duplicate</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreSheet(false);
+                    onToggleVault(item.id);
+                  }}
+                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+                >
+                  {item.isVaulted ? (
+                    <Unlock className="h-4 w-4 text-zinc-400" />
+                  ) : (
+                    <Lock className="h-4 w-4 text-zinc-400" />
+                  )}
+                  <span>{item.isVaulted ? "Remove from Private Vault" : "Hide in Private Vault"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMoreSheet(false);
+                    setShowInfo(true);
+                  }}
+                  className="flex min-h-[50px] w-full items-center gap-3.5 px-4 text-left text-sm font-medium text-white"
+                >
+                  <Info className="h-4 w-4 text-zinc-400" />
+                  <span>Details & Rename</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Bottom Action Dock (auto-hides in immersive mode) */}
       <div
-        className={`absolute inset-x-0 bottom-0 z-20 border-t border-white/10 bg-black/80 px-3 py-2.5 backdrop-blur-md transition-all duration-200 md:px-6 ${
+        className={`absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2 pb-[calc(env(safe-area-inset-bottom)+0.4rem)] pt-5 transition-all duration-200 md:border-t md:border-white/10 md:bg-black/80 md:px-6 md:py-2.5 md:backdrop-blur-md ${
           immersive
             ? "pointer-events-none translate-y-full opacity-0"
             : "translate-y-0 opacity-100"
         }`}
       >
-        {showMoveMenu && (
-          <div className="absolute bottom-full left-1/2 mb-2 w-64 -translate-x-1/2 rounded-xl border border-white/15 bg-[#121318] p-2 shadow-2xl">
+        {/* Desktop Move Menu */}
+        {showMoveMenu && !showMoreSheet && (
+          <div className="hidden md:block absolute bottom-full left-1/2 mb-2 w-64 -translate-x-1/2 rounded-xl border border-white/15 bg-[#121318] p-2 shadow-2xl">
             <div className="px-2 py-1 text-xs font-medium text-zinc-400">Move to Folder</div>
             <div className="mt-1 max-h-48 overflow-y-auto">
               {folders.map((folder) => (
@@ -888,7 +1054,75 @@ export const MediaViewerModal: React.FC<MediaViewerModalProps> = ({
           </div>
         )}
 
-        <div className="mx-auto flex max-w-4xl items-center justify-between gap-1 overflow-x-auto">
+        {/* Mobile Native 5-Action Thumb-Zone Dock (zero truncation or overflow) */}
+        <div
+          className={`grid items-center gap-1 md:hidden ${
+            isPreviewablePhoto ? "grid-cols-5" : "grid-cols-4"
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => onShareItem(item)}
+            className="flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl text-white active:bg-white/10"
+          >
+            <Share2 className="h-5 w-5" />
+            <span className="text-[11px] font-medium">Share</span>
+          </button>
+
+          {isPreviewablePhoto ? (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenEditor(item)}
+                className="flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl text-white active:bg-white/10"
+              >
+                <SlidersHorizontal className="h-5 w-5" />
+                <span className="text-[11px] font-medium">Edit</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenFaceCutout(item)}
+                className="flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl text-[#60A5FA] active:bg-white/10"
+              >
+                <ScanFace className="h-5 w-5" />
+                <span className="text-[11px] font-medium">Cutout</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl text-white active:bg-white/10"
+            >
+              <Download className="h-5 w-5" />
+              <span className="text-[11px] font-medium">Save</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onToggleFavorite(item.id)}
+            className={`flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl active:bg-white/10 ${
+              item.isFavorite ? "text-rose-400" : "text-white"
+            }`}
+          >
+            <Heart className={`h-5 w-5 ${item.isFavorite ? "fill-rose-500 text-rose-500" : ""}`} />
+            <span className="text-[11px] font-medium">Favorite</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onDelete(item.id)}
+            className="flex min-h-[52px] flex-col items-center justify-center gap-1 rounded-xl text-rose-400 active:bg-white/10"
+          >
+            <Trash2 className="h-5 w-5" />
+            <span className="text-[11px] font-medium">Delete</span>
+          </button>
+        </div>
+
+        {/* Desktop Full Action Bar */}
+        <div className="hidden md:flex mx-auto max-w-4xl items-center justify-between gap-1 overflow-x-auto">
           <button
             type="button"
             onClick={() => onToggleFavorite(item.id)}

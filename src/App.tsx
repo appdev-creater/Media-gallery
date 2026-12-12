@@ -844,7 +844,7 @@ export default function App() {
 
       {/* Strict 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-black/10 bg-[#F7F7F5]/92 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/92">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-8 px-4 md:px-6">
+        <div className="mx-auto flex h-12 max-w-7xl items-center justify-between gap-6 px-3.5 md:h-14 md:gap-8 md:px-6">
           {/* Zone 1: Brand Wordmark */}
           <button
             type="button"
@@ -852,7 +852,7 @@ export default function App() {
               setActiveTab("photos");
               setFilter((f) => ({ ...f, folderId: "all" }));
             }}
-            className="text-lg font-bold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0"
+            className="text-base font-bold tracking-tight text-zinc-900 dark:text-white whitespace-nowrap shrink-0 md:text-lg"
           >
             Kroma Vault
           </button>
@@ -888,7 +888,7 @@ export default function App() {
                 type="button"
                 aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"}
                 onClick={() => setDarkMode((prev) => !prev)}
-                className="flex h-10 w-10 items-center justify-center rounded-xl border border-black/10 bg-black/[0.04] text-zinc-700 transition-colors hover:bg-black/[0.08] dark:border-white/10 dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
+                className="flex h-9 w-9 items-center justify-center rounded-full bg-black/[0.05] text-zinc-700 transition-colors hover:bg-black/[0.08] dark:bg-white/[0.08] dark:text-zinc-200 dark:hover:bg-white/[0.12]"
               >
                 {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
               </button>
@@ -922,7 +922,7 @@ export default function App() {
       )}
 
       {/* Main Content Container */}
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 pb-24 pt-6 md:px-6 md:pb-12">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-3 pb-24 pt-3 md:px-6 md:pb-12 md:pt-6">
         {loading ? (
           <div className="flex flex-col items-center justify-center py-28 text-zinc-400">
             <Loader2 className="h-7 w-7 animate-spin text-[#2563EB]" />
@@ -1177,9 +1177,9 @@ export default function App() {
 
       {/* Mobile Ergonomic Thumb-Zone Bottom Tab Bar */}
       <nav
-        className={`fixed bottom-0 left-0 right-0 z-30 grid min-h-16 ${
+        className={`fixed bottom-0 left-0 right-0 z-30 grid h-16 ${
           isAndroidApp ? "grid-cols-4" : "grid-cols-5"
-        } border-t border-black/10 bg-[#F7F7F5]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/95 md:hidden`}
+        } border-t border-black/10 bg-[#F7F7F5]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md dark:border-white/10 dark:bg-[#08090C]/95 md:hidden`}
         aria-label="Primary Mobile Navigation"
       >
         {navItems.map((nav) => {
@@ -1190,13 +1190,19 @@ export default function App() {
               key={nav.id}
               type="button"
               onClick={() => setActiveTab(nav.id)}
-              className={`flex flex-col items-center justify-center gap-1 transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 active
                   ? "text-[#2563EB] dark:text-[#60A5FA]"
                   : "text-zinc-500 dark:text-zinc-400"
               }`}
             >
-              <Icon className="h-5 w-5" />
+              <span
+                className={`flex h-7 w-12 items-center justify-center rounded-full transition-colors ${
+                  active ? "bg-[#2563EB]/15" : ""
+                }`}
+              >
+                <Icon className="h-[18px] w-[18px]" />
+              </span>
               <span className="text-[11px] font-medium tracking-tight">{nav.label}</span>
             </button>
           );

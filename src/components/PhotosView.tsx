@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from "react";
 import {
   Archive,
+  Check,
   CheckSquare,
   ChevronRight,
   Copy,
@@ -15,6 +16,7 @@ import {
   LayoutGrid,
   List,
   Lock,
+  MoreHorizontal,
   Play,
   ScanFace,
   Search,
@@ -95,6 +97,10 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
   const [viewMode, setViewMode] = useState<ViewLayoutMode>("grid");
   const [density, setDensity] = useState<GridDensityMode>("standard");
   const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+  const [showMobileSearch, setShowMobileSearch] = useState(false);
+  const [showMobileOptionsSheet, setShowMobileOptionsSheet] = useState(false);
+  const [showMobileSelectionMore, setShowMobileSelectionMore] = useState(false);
+  const [showMobileMoveSheet, setShowMobileMoveSheet] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchFolderId, setBatchFolderId] = useState<string>(
@@ -194,13 +200,202 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
   const densityLabel =
     density === "compact" ? "4-Col" : density === "standard" ? "3-Col" : "Cards";
 
+  const hasActiveNonDefaultOptions =
+    filter.orientation !== "all" ||
+    filter.sortBy !== "newest" ||
+    filter.folderId !== "all";
+
   return (
-    <div className="space-y-4">
-      {/* Compact Android Gallery Toolbar */}
-      <div className="flex flex-col gap-3 border-b border-black/10 pb-4 dark:border-white/10">
+    <div className={`space-y-3 md:space-y-4 ${selectionMode ? "pb-24 md:pb-0" : ""}`}>
+      {/* Mobile Native Gallery Header + Single Horizontal Filter Strip */}
+      <div className="space-y-2.5 md:hidden">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="truncate text-lg font-bold tracking-tight text-zinc-900 dark:text-white">
+              {activeFolderLabel}
+            </h1>
+            <p className="font-mono-tabular text-[11px] text-zinc-500 dark:text-zinc-400">
+              {visibleItems.length} items
+              {filter.folderId !== "all" ? " · Filtered" : ""}
+            </p>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowMobileSearch((v) => !v)}
+              className={`flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
+                showMobileSearch || filter.query
+                  ? "bg-[#2563EB]/15 text-[#2563EB] dark:text-[#60A5FA]"
+                  : "text-zinc-700 hover:bg-black/5 dark:text-zinc-200 dark:hover:bg-white/10"
+              }`}
+              aria-label="Search media"
+            >
+              <Search className="h-[18px] w-[18px]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSelectionMode((m) => !m);
+                setSelectedIds([]);
+                setShowMobileSelectionMore(false);
+                setShowMobileMoveSheet(false);
+              }}
+              className={`flex h-10 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
+                selectionMode
+                  ? "bg-[#2563EB] text-white"
+                  : "bg-black/[0.06] text-zinc-800 dark:bg-white/[0.09] dark:text-zinc-100"
+              }`}
+            >
+              <span>{selectionMode ? "Done" : "Select"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMobileOptionsSheet(true)}
+              className={`relative flex h-11 w-11 items-center justify-center rounded-full transition-colors ${
+                hasActiveNonDefaultOptions
+                  ? "bg-[#2563EB]/15 text-[#2563EB] dark:text-[#60A5FA]"
+                  : "text-zinc-700 hover:bg-black/5 dark:text-zinc-200 dark:hover:bg-white/10"
+              }`}
+              aria-label="View & sort options"
+            >
+              <SlidersHorizontal className="h-[18px] w-[18px]" />
+            </button>
+          </div>
+        </div>
+
+        {/* Expandable Mobile Search Bar */}
+        {(showMobileSearch || filter.query.length > 0) && (
+          <div className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-3.5 h-4 w-4 text-zinc-400" />
+            <input
+              type="search"
+              value={filter.query}
+              onChange={(e) => onChangeFilter({ query: e.target.value })}
+              placeholder="Search photos, videos, albums..."
+              autoFocus={showMobileSearch}
+              className="h-11 w-full rounded-2xl border border-black/10 bg-white pl-10 pr-10 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-[#2563EB] focus:outline-none dark:border-white/10 dark:bg-[#111216] dark:text-white"
+            />
+            {(filter.query || showMobileSearch) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeFilter({ query: "" });
+                  setShowMobileSearch(false);
+                }}
+                className="absolute right-1.5 flex h-8 w-8 items-center justify-center rounded-full text-zinc-400 hover:text-zinc-700 dark:hover:text-white"
+                aria-label="Close search"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Single Sleek Horizontal Filter Strip */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {(
+            [
+              { id: "all", label: "All" },
+              { id: "photo", label: "Photos" },
+              { id: "video", label: "Videos" },
+              { id: "audio", label: "Audio" },
+              ...(!isAndroidNativeApp() ? [{ id: "file" as const, label: "Files" }] : []),
+            ] as const
+          ).map((t) => {
+            const active =
+              filter.type === t.id && !filter.favoritesOnly && !filter.facesOnly;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() =>
+                  onChangeFilter({ type: t.id, favoritesOnly: false, facesOnly: false })
+                }
+                className={`min-h-[36px] shrink-0 rounded-full px-3.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-950"
+                    : "bg-black/[0.05] text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300"
+                }`}
+              >
+                {t.label}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => onChangeFilter({ favoritesOnly: !filter.favoritesOnly })}
+            className={`flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              filter.favoritesOnly
+                ? "bg-rose-500 text-white"
+                : "bg-black/[0.05] text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300"
+            }`}
+          >
+            <Heart className={`h-3.5 w-3.5 ${filter.favoritesOnly ? "fill-current" : ""}`} />
+            <span>Favorites</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeFilter({ facesOnly: !filter.facesOnly })}
+            className={`flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-medium transition-colors whitespace-nowrap ${
+              filter.facesOnly
+                ? "bg-[#2563EB] text-white"
+                : "bg-black/[0.05] text-zinc-600 dark:bg-white/[0.08] dark:text-zinc-300"
+            }`}
+          >
+            <ScanFace className="h-3.5 w-3.5" />
+            <span>Faces</span>
+          </button>
+
+          {filter.folderId !== "all" && (
+            <button
+              type="button"
+              onClick={() => onChangeFilter({ folderId: "all" })}
+              className="flex min-h-[36px] shrink-0 items-center gap-1 rounded-full border border-black/10 bg-white px-3 text-xs font-medium text-zinc-700 dark:border-white/15 dark:bg-[#111216] dark:text-zinc-200 whitespace-nowrap"
+            >
+              <span>All Folders</span>
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
+
+        {/* Compact Mobile Selection Counter Bar */}
+        {selectionMode && (
+          <div className="flex items-center justify-between rounded-2xl bg-[#2563EB]/12 px-3.5 py-2 text-xs">
+            <span className="font-mono-tabular font-semibold text-zinc-900 dark:text-white">
+              {selectedItems.length} selected
+            </span>
+            <div className="flex items-center gap-3 font-medium">
+              <button
+                type="button"
+                onClick={() => setSelectedIds(visibleItems.map((i) => i.id))}
+                className="text-[#2563EB] dark:text-[#60A5FA]"
+              >
+                Select All
+              </button>
+              {selectedItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedIds([])}
+                  className="text-zinc-600 dark:text-zinc-300"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Desktop Gallery Toolbar */}
+      <div className="hidden md:flex flex-col gap-3 border-b border-black/10 pb-4 dark:border-white/10">
         <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-baseline justify-between gap-3 md:block">
-            <h1 className="text-xl font-bold tracking-tight text-zinc-900 dark:text-white md:text-2xl">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-zinc-900 dark:text-white">
               {activeFolderLabel}
             </h1>
             <p className="mt-0.5 font-mono-tabular text-xs text-zinc-500 dark:text-zinc-400">
@@ -212,7 +407,7 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Search Input */}
-            <div className="relative flex-1 sm:w-56 sm:flex-initial">
+            <div className="relative w-56">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
               <input
                 type="search"
@@ -442,9 +637,9 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
         )}
       </div>
 
-      {/* Batch Selection Action Bar */}
+      {/* Desktop Batch Selection Action Bar */}
       {selectionMode && (
-        <div className="space-y-3 rounded-2xl border border-[#2563EB]/40 bg-[#2563EB]/10 p-4">
+        <div className="hidden md:block space-y-3 rounded-2xl border border-[#2563EB]/40 bg-[#2563EB]/10 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-zinc-900 dark:text-white">
             <div className="flex flex-wrap items-center gap-3">
               <span className="font-mono-tabular">{selectedItems.length} selected</span>
@@ -665,6 +860,425 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
               Tap one or more files below for Detail, Share, Save, Rename, Copy, Move, Vault, or Delete options.
             </p>
           )}
+        </div>
+      )}
+
+      {/* Mobile View & Sort Bottom Sheet */}
+      {showMobileOptionsSheet && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={() => setShowMobileOptionsSheet(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-h-[82vh] overflow-y-auto rounded-t-3xl border-t border-black/10 bg-[#F7F7F5] px-5 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-3 shadow-2xl dark:border-white/15 dark:bg-[#111216]"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-zinc-300 dark:bg-white/20" />
+            <div className="flex items-center justify-between pb-3">
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">
+                View & Filter Options
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowMobileOptionsSheet(false)}
+                className="flex h-9 w-9 items-center justify-center rounded-full text-zinc-500 hover:bg-black/5 dark:text-zinc-400 dark:hover:bg-white/10"
+                aria-label="Close options"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-5">
+              {/* Layout & Grid Density */}
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Layout & Columns
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: "compact", label: "4-Col", mode: "grid" as const },
+                      { id: "standard", label: "3-Col", mode: "grid" as const },
+                      { id: "cards", label: "Cards", mode: "grid" as const },
+                    ] as const
+                  ).map((opt) => {
+                    const active = viewMode === "grid" && density === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setViewMode(opt.mode);
+                          setDensity(opt.id);
+                        }}
+                        className={`flex min-h-[44px] items-center justify-center rounded-xl text-xs font-medium transition-colors ${
+                          active
+                            ? "bg-[#2563EB] text-white"
+                            : "bg-white text-zinc-800 border border-black/10 dark:border-white/10 dark:bg-[#1A1D24] dark:text-zinc-200"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("list")}
+                    className={`flex min-h-[44px] items-center justify-center gap-1 rounded-xl text-xs font-medium transition-colors ${
+                      viewMode === "list"
+                        ? "bg-[#2563EB] text-white"
+                        : "bg-white text-zinc-800 border border-black/10 dark:border-white/10 dark:bg-[#1A1D24] dark:text-zinc-200"
+                    }`}
+                  >
+                    <List className="h-3.5 w-3.5" />
+                    <span>List</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Sort Order */}
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Sort By
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { id: "newest", label: "Newest First" },
+                      { id: "oldest", label: "Oldest First" },
+                      { id: "largest", label: "Largest Size" },
+                      { id: "name", label: "Name (A–Z)" },
+                    ] as const
+                  ).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => onChangeFilter({ sortBy: s.id })}
+                      className={`flex min-h-[42px] items-center justify-between rounded-xl px-3.5 text-xs font-medium transition-colors ${
+                        filter.sortBy === s.id
+                          ? "bg-[#2563EB] text-white"
+                          : "bg-white text-zinc-800 border border-black/10 dark:border-white/10 dark:bg-[#1A1D24] dark:text-zinc-200"
+                      }`}
+                    >
+                      <span>{s.label}</span>
+                      {filter.sortBy === s.id && <Check className="h-3.5 w-3.5" />}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Orientation */}
+              <div className="space-y-2">
+                <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Orientation
+                </div>
+                <div className="grid grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: "all", label: "All" },
+                      { id: "portrait", label: "Portrait" },
+                      { id: "landscape", label: "Wide" },
+                      { id: "square", label: "1:1" },
+                    ] as const
+                  ).map((o) => (
+                    <button
+                      key={o.id}
+                      type="button"
+                      onClick={() => onChangeFilter({ orientation: o.id })}
+                      className={`flex min-h-[40px] items-center justify-center rounded-xl text-xs font-medium transition-colors ${
+                        filter.orientation === o.id
+                          ? "bg-[#2563EB] text-white"
+                          : "bg-white text-zinc-800 border border-black/10 dark:border-white/10 dark:bg-[#1A1D24] dark:text-zinc-200"
+                      }`}
+                    >
+                      {o.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Album / Folder */}
+              <div className="space-y-2">
+                <label className="block text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                  Album / Folder
+                </label>
+                <select
+                  value={filter.folderId}
+                  onChange={(e) => onChangeFilter({ folderId: e.target.value })}
+                  className="h-11 w-full rounded-xl border border-black/10 bg-white px-3 text-xs font-medium text-zinc-900 dark:border-white/10 dark:bg-[#1A1D24] dark:text-white"
+                >
+                  <option value="all">All Albums</option>
+                  {folders.map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Slideshow Quick Action */}
+              <button
+                type="button"
+                disabled={visibleItems.length === 0}
+                onClick={() => {
+                  setShowMobileOptionsSheet(false);
+                  onStartSlideshow(visibleItems);
+                }}
+                className="flex h-12 w-full items-center justify-center gap-2 rounded-2xl bg-zinc-900 text-xs font-semibold text-white dark:bg-white dark:text-zinc-950 disabled:opacity-40"
+              >
+                <Play className="h-4 w-4" />
+                <span>Play Slideshow ({visibleItems.length})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Fixed Thumb-Zone Selection Dock */}
+      {selectionMode && selectedItems.length > 0 && (
+        <div className="fixed inset-x-0 bottom-[calc(env(safe-area-inset-bottom)+4rem)] z-40 border-t border-black/10 bg-[#F7F7F5]/95 px-2 py-2 backdrop-blur-md dark:border-white/10 dark:bg-[#0D0E12]/95 md:hidden">
+          <div className="grid grid-cols-5 gap-1">
+            <button
+              type="button"
+              onClick={() => onShareItems(selectedItems)}
+              className="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-[#2563EB] dark:text-[#60A5FA]"
+            >
+              <Share2 className="h-[18px] w-[18px]" />
+              <span className="text-[11px] font-medium">Share</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                onBatchFavorite(
+                  selectedItems.map((i) => i.id),
+                  !allSelectedFavorited
+                )
+              }
+              className="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-zinc-700 dark:text-zinc-200"
+            >
+              <Heart
+                className={`h-[18px] w-[18px] ${
+                  allSelectedFavorited ? "fill-rose-500 text-rose-500" : ""
+                }`}
+              />
+              <span className="text-[11px] font-medium">
+                {allSelectedFavorited ? "Unfav" : "Favorite"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMobileMoveSheet(true)}
+              className="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-zinc-700 dark:text-zinc-200"
+            >
+              <FolderInput className="h-[18px] w-[18px]" />
+              <span className="text-[11px] font-medium">Move</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                await onBatchDelete(selectedItems.map((i) => i.id));
+                setSelectedIds([]);
+                setSelectionMode(false);
+              }}
+              className="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-rose-500"
+            >
+              <Trash2 className="h-[18px] w-[18px]" />
+              <span className="text-[11px] font-medium">Delete</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowMobileSelectionMore(true)}
+              className="flex min-h-[48px] flex-col items-center justify-center gap-1 rounded-xl text-zinc-700 dark:text-zinc-200"
+            >
+              <MoreHorizontal className="h-[18px] w-[18px]" />
+              <span className="text-[11px] font-medium">More</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Selection "More Actions" Bottom Sheet */}
+      {selectionMode && showMobileSelectionMore && selectedItems.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={() => setShowMobileSelectionMore(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full rounded-t-3xl border-t border-black/10 bg-[#F7F7F5] px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-3 shadow-2xl dark:border-white/15 dark:bg-[#111216]"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-zinc-300 dark:bg-white/20" />
+            <div className="mb-2 px-1 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+              {selectedItems.length} item{selectedItems.length === 1 ? "" : "s"} selected
+            </div>
+            <div className="divide-y divide-black/5 overflow-hidden rounded-2xl border border-black/10 bg-white dark:divide-white/5 dark:border-white/10 dark:bg-[#181B22]">
+              {singleSelected && singleIsPreviewablePhoto && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSelectionMore(false);
+                      onOpenEditor(singleSelected);
+                    }}
+                    className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+                  >
+                    <SlidersHorizontal className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
+                    <span>Edit Photo</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSelectionMore(false);
+                      onOpenFaceCutout(singleSelected);
+                    }}
+                    className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+                  >
+                    <ScanFace className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
+                    <span>Face Cutout Studio</span>
+                  </button>
+                </>
+              )}
+              {singleSelected && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSelectionMore(false);
+                      onOpenViewer(singleSelected);
+                    }}
+                    className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+                  >
+                    <ExternalLink className="h-4 w-4 text-zinc-500" />
+                    <span>Open Full View</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSelectionMore(false);
+                      onOpenDetails([singleSelected], true);
+                    }}
+                    className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+                  >
+                    <Edit3 className="h-4 w-4 text-zinc-500" />
+                    <span>Rename</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMobileSelectionMore(false);
+                  onOpenDetails(selectedItems, false);
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+              >
+                <Info className="h-4 w-4 text-zinc-500" />
+                <span>Details</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMobileSelectionMore(false);
+                  onDownloadItems(selectedItems);
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+              >
+                {selectedItems.length > 1 ? (
+                  <Archive className="h-4 w-4 text-zinc-500" />
+                ) : (
+                  <Download className="h-4 w-4 text-zinc-500" />
+                )}
+                <span>{selectedItems.length > 1 ? "Save as ZIP" : "Save Copy"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowMobileSelectionMore(false);
+                  await onDuplicateItems(selectedItems.map((i) => i.id));
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+              >
+                <Copy className="h-4 w-4 text-zinc-500" />
+                <span>Duplicate</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowMobileSelectionMore(false);
+                  onStartSlideshow(selectedItems);
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+              >
+                <Play className="h-4 w-4 text-zinc-500" />
+                <span>Play Slideshow</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowMobileSelectionMore(false);
+                  await onBatchVault(selectedItems.map((i) => i.id));
+                  setSelectedIds([]);
+                  setSelectionMode(false);
+                }}
+                className="flex min-h-[48px] w-full items-center gap-3 px-4 text-left text-sm font-medium text-zinc-900 dark:text-white"
+              >
+                <Lock className="h-4 w-4 text-zinc-500" />
+                <span>Move to Private Vault</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Move Folder Bottom Sheet */}
+      {selectionMode && showMobileMoveSheet && selectedItems.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={() => setShowMobileMoveSheet(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-h-[70vh] overflow-y-auto rounded-t-3xl border-t border-black/10 bg-[#F7F7F5] px-4 pb-[calc(env(safe-area-inset-bottom)+1.25rem)] pt-3 shadow-2xl dark:border-white/15 dark:bg-[#111216]"
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-zinc-300 dark:bg-white/20" />
+            <div className="mb-3 flex items-center justify-between px-1">
+              <h3 className="text-sm font-semibold text-zinc-900 dark:text-white">
+                Move {selectedItems.length} item{selectedItems.length === 1 ? "" : "s"} to
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowMobileMoveSheet(false)}
+                className="flex h-8 w-8 items-center justify-center rounded-full text-zinc-500"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {folders.map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={async () => {
+                    await onBatchMoveFolder(
+                      selectedItems.map((i) => i.id),
+                      f.id
+                    );
+                    setShowMobileMoveSheet(false);
+                    setSelectedIds([]);
+                    setSelectionMode(false);
+                  }}
+                  className="flex min-h-[48px] w-full items-center justify-between rounded-2xl border border-black/10 bg-white px-4 text-left text-sm font-medium text-zinc-900 active:scale-[0.99] dark:border-white/10 dark:bg-[#181B22] dark:text-white"
+                >
+                  <span className="truncate">{f.name}</span>
+                  <ChevronRight className="h-4 w-4 text-zinc-400" />
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
