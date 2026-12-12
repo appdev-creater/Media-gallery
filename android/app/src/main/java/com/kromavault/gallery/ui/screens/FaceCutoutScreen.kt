@@ -234,7 +234,7 @@ fun FaceCutoutScreen(
 
                     Box(
                         modifier = Modifier
-                            .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat().coerceAtLeast(1))
+                            .aspectRatio(bmp.width.toFloat().coerceAtLeast(1f) / bmp.height.toFloat().coerceAtLeast(1f))
                             .clip(RoundedCornerShape(20.dp))
                             .onSizeChanged { boxSize = it }
                             .pointerInput(isEraseMode, brushSizeFrac, boxSize) {

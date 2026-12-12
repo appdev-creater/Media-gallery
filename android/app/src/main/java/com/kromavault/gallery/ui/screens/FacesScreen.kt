@@ -587,7 +587,7 @@ fun FacesScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(
-                                (activePhoto.width.toFloat() / activePhoto.height.toFloat().coerceAtLeast(1))
+                                (activePhoto.width.toFloat().coerceAtLeast(1f) / activePhoto.height.toFloat().coerceAtLeast(1f))
                                     .coerceIn(0.6f, 1.5f)
                             )
                             .clip(RoundedCornerShape(16.dp))
