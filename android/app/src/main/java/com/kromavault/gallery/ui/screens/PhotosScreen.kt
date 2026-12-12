@@ -53,8 +53,9 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
@@ -64,7 +65,9 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
@@ -72,6 +75,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -112,15 +116,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kromavault.gallery.data.FaceAngleRecord
+import com.kromavault.gallery.data.FaceProfile
 import com.kromavault.gallery.data.GalleryFilterState
 import com.kromavault.gallery.data.GalleryFolder
 import com.kromavault.gallery.data.GridDensity
 import com.kromavault.gallery.data.MediaItem
+import com.kromavault.gallery.data.MediaKind
 import com.kromavault.gallery.data.MediaPermissionStatus
 import com.kromavault.gallery.data.MediaTypeTab
 import com.kromavault.gallery.data.OrientationFilter
 import com.kromavault.gallery.data.SortOrder
 import com.kromavault.gallery.data.ViewLayoutMode
+import com.kromavault.gallery.ui.components.FaceBubbleAvatar
 import com.kromavault.gallery.ui.components.MediaThumbnailView
 import com.kromavault.gallery.ui.components.PopoverActionRow
 import com.kromavault.gallery.ui.components.PopoverQuickTile
@@ -149,25 +157,32 @@ private enum class PhotosPopoverSection {
 fun PhotosScreen(
     items: List<MediaItem>,
     folders: List<GalleryFolder>,
+    faceProfiles: List<FaceProfile>,
+    faceAngles: List<FaceAngleRecord>,
     filter: GalleryFilterState,
     gridDensity: GridDensity,
     darkMode: Boolean,
     permissionStatus: MediaPermissionStatus,
     isLoadingMedia: Boolean,
+    isScanningFaces: Boolean,
+    faceScanProgress: Pair<Int, Int>,
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onUpdateFilter: ((GalleryFilterState) -> GalleryFilterState) -> Unit,
     onCycleGridDensity: () -> GridDensity,
     onSetGridDensity: (GridDensity) -> Unit,
     onToggleDarkMode: () -> Unit,
+    onScanGalleryFaces: () -> Unit,
     onOpenViewer: (MediaItem) -> Unit,
+    onEditItem: (MediaItem) -> Unit,
+    onMakeFaceMask: (MediaItem) -> Unit,
     onLaunchSlideshow: (List<MediaItem>) -> Unit,
     onOpenReelStudio: (List<MediaItem>?) -> Unit,
     onToggleFavorite: (List<String>) -> Unit,
     onMoveToFolder: (List<String>, String) -> Unit,
     onVaultItems: (List<String>) -> Unit,
     onShareItems: (List<MediaItem>) -> Unit,
-    onSaveDownloads: (List<MediaItem>) -> Unit,
+    onSetAsWallpaper: (MediaItem) -> Unit,
     onSaveZip: (List<MediaItem>) -> Unit,
     onDeleteItems: (List<MediaItem>) -> Unit,
     onNotify: (String) -> Unit
@@ -419,6 +434,115 @@ fun PhotosScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            // Face Bubbles Search + "Only Person" Solo Filter Strip
+            val showFaceSearchStrip = showSearch ||
+                filter.query.isNotEmpty() ||
+                filter.typeTab == MediaTypeTab.HAS_FACES ||
+                filter.selectedFaceProfileId != null ||
+                filter.onlySinglePerson
+
+            AnimatedVisibility(visible = showFaceSearchStrip && permissionStatus.hasAnyVisual) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Only Person (Solo) Toggle Chip
+                    item(key = "only_person") {
+                        val active = filter.onlySinglePerson
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (active) SapphireBlue else MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    onUpdateFilter { it.copy(onlySinglePerson = !it.onlySinglePerson) }
+                                    if (!active) onScanGalleryFaces()
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Person,
+                                    contentDescription = null,
+                                    tint = if (active) Color.White else SapphireLight,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Only Person",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    // Scan Faces Status / Trigger Chip
+                    item(key = "scan_faces") {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(enabled = !isScanningFaces) { onScanGalleryFaces() }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isScanningFaces) {
+                                    CircularProgressIndicator(
+                                        color = SapphireLight,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "${faceScanProgress.first}/${faceScanProgress.second}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SapphireLight
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.Face,
+                                        contentDescription = null,
+                                        tint = SapphireLight,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Index Faces",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Face Bubbles for Search by Face
+                    items(faceProfiles, key = { it.id }) { prof ->
+                        val active = filter.selectedFaceProfileId == prof.id
+                        FaceBubbleAvatar(
+                            profile = prof,
+                            angles = faceAngles,
+                            selected = active,
+                            onClick = {
+                                onUpdateFilter {
+                                    it.copy(
+                                        selectedFaceProfileId = if (active) null else prof.id
+                                    )
+                                }
+                            }
                         )
                     }
                 }
@@ -761,7 +885,8 @@ fun PhotosScreen(
             }
         }
 
-        // Dynamic Bottom Action Bar in Selection Mode
+        // Smart Single vs Multi Selection Bottom Action Bar
+        val singleSelected = if (selectedItems.size == 1) selectedItems.first() else null
         AnimatedVisibility(
             visible = selectionMode,
             enter = slideInVertically { it } + fadeIn(),
@@ -783,37 +908,93 @@ fun PhotosScreen(
                         .padding(horizontal = 6.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    SelectionDockButton(
-                        icon = Icons.Rounded.Slideshow,
-                        label = "Slideshow",
-                        enabled = selectedItems.isNotEmpty(),
-                        onClick = { onLaunchSlideshow(selectedItems) }
-                    )
-                    SelectionDockButton(
-                        icon = Icons.Rounded.AutoAwesome,
-                        label = "Short Video",
-                        enabled = selectedItems.isNotEmpty(),
-                        tint = SapphireLight,
-                        onClick = { onOpenReelStudio(selectedItems) }
-                    )
-                    SelectionDockButton(
-                        icon = Icons.Rounded.Info,
-                        label = "Details",
-                        enabled = selectedItems.isNotEmpty(),
-                        onClick = { showSelectedDetailsSheet = true }
-                    )
-                    SelectionDockButton(
-                        icon = Icons.Rounded.Share,
-                        label = "Share",
-                        enabled = selectedItems.isNotEmpty(),
-                        onClick = { onShareItems(selectedItems) }
-                    )
-                    SelectionDockButton(
-                        icon = Icons.Rounded.MoreVert,
-                        label = "More",
-                        enabled = true,
-                        onClick = { showSelectionMoreSheet = true }
-                    )
+                    if (singleSelected != null) {
+                        if (singleSelected.kind == MediaKind.PHOTO) {
+                            SelectionDockButton(
+                                icon = Icons.Rounded.Edit,
+                                label = "Edit",
+                                enabled = true,
+                                onClick = {
+                                    selectionMode = false
+                                    selectedIds.clear()
+                                    onEditItem(singleSelected)
+                                }
+                            )
+                            SelectionDockButton(
+                                icon = Icons.Rounded.Face,
+                                label = "Face Mask",
+                                enabled = true,
+                                tint = SapphireLight,
+                                onClick = {
+                                    selectionMode = false
+                                    selectedIds.clear()
+                                    onMakeFaceMask(singleSelected)
+                                }
+                            )
+                        } else {
+                            SelectionDockButton(
+                                icon = Icons.Rounded.PlayArrow,
+                                label = "Open",
+                                enabled = true,
+                                tint = SapphireLight,
+                                onClick = {
+                                    selectionMode = false
+                                    selectedIds.clear()
+                                    onOpenViewer(singleSelected)
+                                }
+                            )
+                        }
+                        SelectionDockButton(
+                            icon = Icons.Rounded.Info,
+                            label = "Details",
+                            enabled = true,
+                            onClick = { showSelectedDetailsSheet = true }
+                        )
+                        SelectionDockButton(
+                            icon = Icons.Rounded.Share,
+                            label = "Share",
+                            enabled = true,
+                            onClick = { onShareItems(listOf(singleSelected)) }
+                        )
+                        SelectionDockButton(
+                            icon = Icons.Rounded.MoreVert,
+                            label = "More",
+                            enabled = true,
+                            onClick = { showSelectionMoreSheet = true }
+                        )
+                    } else {
+                        SelectionDockButton(
+                            icon = Icons.Rounded.Slideshow,
+                            label = "Slideshow",
+                            enabled = selectedItems.size > 1,
+                            onClick = { onLaunchSlideshow(selectedItems) }
+                        )
+                        SelectionDockButton(
+                            icon = Icons.Rounded.AutoAwesome,
+                            label = "Short Video",
+                            enabled = selectedItems.size > 1,
+                            tint = SapphireLight,
+                            onClick = { onOpenReelStudio(selectedItems) }
+                        )
+                        SelectionDockButton(
+                            icon = Icons.Rounded.Info,
+                            label = "Details",
+                            enabled = selectedItems.isNotEmpty(),
+                            onClick = { showSelectedDetailsSheet = true }
+                        )
+                        SelectionDockButton(
+                            icon = Icons.Rounded.Share,
+                            label = "Share",
+                            enabled = selectedItems.isNotEmpty(),
+                            onClick = { onShareItems(selectedItems) }
+                        )
+                        SelectionDockButton(
+                            icon = Icons.Rounded.MoreVert,
+                            label = "More",
+                            enabled = selectedItems.isNotEmpty(),
+                            onClick = { showSelectionMoreSheet = true }
+                        )
+                    }
                 }
             }
         }
@@ -862,7 +1043,9 @@ fun PhotosScreen(
                                 it.copy(
                                     sortOrder = SortOrder.NEWEST,
                                     orientation = OrientationFilter.ALL,
-                                    folderId = "all"
+                                    folderId = "all",
+                                    onlySinglePerson = false,
+                                    selectedFaceProfileId = null
                                 )
                             }
                             expandedSection = PhotosPopoverSection.NONE
@@ -1018,9 +1201,10 @@ fun PhotosScreen(
         }
     }
 
-    // Selection "More Actions" Bottom Sheet
-    if (showSelectionMoreSheet) {
+    // Context-Aware Selection "More Actions" Bottom Sheet (Single vs Multiple)
+    if (showSelectionMoreSheet && selectedItems.isNotEmpty()) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val singleItem = if (selectedItems.size == 1) selectedItems.first() else null
         ModalBottomSheet(
             onDismissRequest = { showSelectionMoreSheet = false },
             sheetState = sheetState,
@@ -1037,7 +1221,11 @@ fun PhotosScreen(
                 SectionGroupCard {
                     SheetMenuRow(
                         icon = Icons.Rounded.Favorite,
-                        label = "Toggle Favorite (${selectedItems.size})",
+                        label = if (singleItem != null) {
+                            if (singleItem.isFavorite) "Remove from Favorites" else "Add to Favorites"
+                        } else {
+                            "Toggle Favorite (${selectedItems.size})"
+                        },
                         iconTint = Color(0xFFF43F5E),
                         onClick = {
                             onToggleFavorite(selectedIds.toList())
@@ -1065,30 +1253,33 @@ fun PhotosScreen(
                             selectedIds.clear()
                         }
                     )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Download,
-                        label = "Save Copies to Downloads",
-                        onClick = {
-                            onSaveDownloads(selectedItems)
-                            showSelectionMoreSheet = false
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Archive,
-                        label = "Export as ZIP",
-                        onClick = {
-                            onSaveZip(selectedItems)
-                            showSelectionMoreSheet = false
-                        }
-                    )
+                    if (singleItem != null && singleItem.kind == MediaKind.PHOTO) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                        SheetMenuRow(
+                            icon = Icons.Rounded.Wallpaper,
+                            label = "Set as Wallpaper",
+                            onClick = {
+                                showSelectionMoreSheet = false
+                                onSetAsWallpaper(singleItem)
+                            }
+                        )
+                    } else if (singleItem == null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                        SheetMenuRow(
+                            icon = Icons.Rounded.Archive,
+                            label = "Export ${selectedItems.size} Files as ZIP",
+                            onClick = {
+                                onSaveZip(selectedItems)
+                                showSelectionMoreSheet = false
+                            }
+                        )
+                    }
                 }
 
                 SectionGroupCard {
                     SheetMenuRow(
                         icon = Icons.Rounded.Delete,
-                        label = "Delete Selected",
+                        label = if (singleItem != null) "Delete Photo" else "Delete Selected (${selectedItems.size})",
                         iconTint = MaterialTheme.colorScheme.error,
                         labelColor = MaterialTheme.colorScheme.error,
                         onClick = {
@@ -1150,13 +1341,28 @@ fun PhotosScreen(
         }
     }
 
-    // Dynamic Upgraded "Selected Files" Sheet (matches screenshot + adds instant Slideshow & Short Video!)
-    if (showSelectedDetailsSheet) {
+    // Context-Aware Selected Files Sheet (Single vs Multi)
+    if (showSelectedDetailsSheet && selectedItems.isNotEmpty()) {
+        val singleForDetails = selectedItems.singleOrNull()
         SelectedDetailsBottomSheet(
             items = selectedItems,
             onDismiss = { showSelectedDetailsSheet = false },
             onLaunchSlideshow = { onLaunchSlideshow(selectedItems) },
             onCreateShortVideo = { onOpenReelStudio(selectedItems) },
+            onEditSingle = if (singleForDetails?.kind == MediaKind.PHOTO) {
+                {
+                    selectionMode = false
+                    selectedIds.clear()
+                    onEditItem(singleForDetails)
+                }
+            } else null,
+            onMakeFaceMaskSingle = if (singleForDetails?.kind == MediaKind.PHOTO) {
+                {
+                    selectionMode = false
+                    selectedIds.clear()
+                    onMakeFaceMask(singleForDetails)
+                }
+            } else null,
             onSaveZip = { onSaveZip(selectedItems) },
             onShare = { onShareItems(selectedItems) },
             onNotify = onNotify

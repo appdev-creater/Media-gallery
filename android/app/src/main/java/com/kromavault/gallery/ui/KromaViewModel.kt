@@ -18,6 +18,7 @@ import com.kromavault.gallery.data.FaceProfile
 import com.kromavault.gallery.data.GalleryFilterState
 import com.kromavault.gallery.data.GalleryFolder
 import com.kromavault.gallery.data.GridDensity
+import com.kromavault.gallery.data.ImageFilterEngine
 import com.kromavault.gallery.data.KromaRepository
 import com.kromavault.gallery.data.MediaEdits
 import com.kromavault.gallery.data.MediaExportHelper
@@ -39,6 +40,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+data class PersonAngleCandidate(
+    val item: MediaItem,
+    val face: DetectedFaceData,
+    val similarity: Float,
+    val isSoloPhoto: Boolean
+)
+
 class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = KromaRepository(application)
@@ -50,6 +58,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isLoadingMedia = MutableStateFlow(false)
     val isLoadingMedia: StateFlow<Boolean> = _isLoadingMedia
+
+    private val _isScanningFaces = MutableStateFlow(false)
+    val isScanningFaces: StateFlow<Boolean> = _isScanningFaces
+
+    private val _faceScanProgress = MutableStateFlow(0 to 0)
+    val faceScanProgress: StateFlow<Pair<Int, Int>> = _faceScanProgress
 
     private val _rawMedia = MutableStateFlow<List<MediaItem>>(emptyList())
     private val _store = MutableStateFlow(repo.loadStore())
@@ -78,9 +92,21 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val visibleGalleryMedia: StateFlow<List<MediaItem>> = combine(allMedia, _filter) { items, flt ->
+    val visibleGalleryMedia: StateFlow<List<MediaItem>> = combine(allMedia, _filter, _store) { items, flt, st ->
         val q = flt.query.trim().lowercase()
         val nonVaulted = items.filter { !it.isVaulted }
+        val targetProfile = flt.selectedFaceProfileId?.let { pid ->
+            st.faceProfiles.find { it.id == pid }
+        }
+        val targetSourceIds = if (flt.selectedFaceProfileId != null) {
+            buildSet {
+                targetProfile?.anchorMediaId?.let { add(it) }
+                st.faceAngles.filter { it.profileId == flt.selectedFaceProfileId }.forEach { add(it.sourceMediaId) }
+            }
+        } else {
+            emptySet()
+        }
+
         val filtered = nonVaulted.filter { item ->
             val typeOk = when (flt.typeTab) {
                 MediaTypeTab.ALL -> true
@@ -91,6 +117,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 MediaTypeTab.HAS_FACES -> item.detectedFaces.isNotEmpty()
             }
             if (!typeOk) return@filter false
+
+            if (flt.onlySinglePerson) {
+                if (item.kind != MediaKind.PHOTO || item.detectedFaces.size != 1) return@filter false
+            }
+
+            if (flt.selectedFaceProfileId != null) {
+                if (item.kind != MediaKind.PHOTO) return@filter false
+                val linkedDirect = targetSourceIds.contains(item.id)
+                val sig = targetProfile?.signature.orEmpty()
+                val matchedByFace = sig.isNotEmpty() && item.detectedFaces.any { face ->
+                    FaceDetectorNative.faceSimilarity(face.signature, sig) >= 0.78f
+                }
+                if (!linkedDirect && !matchedByFace) return@filter false
+            }
 
             val folderOk = when {
                 flt.folderId == "all" -> true
@@ -331,7 +371,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun detectFacesForItem(item: MediaItem): List<DetectedFaceData> {
-        if (item.detectedFaces.isNotEmpty()) return item.detectedFaces
+        if (item.detectedFaces.isNotEmpty() && item.detectedFaces.all { it.signature.isNotEmpty() }) {
+            return item.detectedFaces
+        }
         val ctx = getApplication<Application>()
         val detected = withContext(Dispatchers.IO) {
             FaceDetectorNative.detectFaces(ctx, item.uriString)
@@ -344,17 +386,72 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         return detected
     }
 
+    fun scanGalleryFaces(maxPhotos: Int = 120) {
+        if (_isScanningFaces.value) return
+        val ctx = getApplication<Application>()
+        viewModelScope.launch {
+            val candidates = allMedia.value
+                .filter {
+                    it.kind == MediaKind.PHOTO &&
+                        !it.isVaulted &&
+                        (it.detectedFaces.isEmpty() || it.detectedFaces.any { f -> f.signature.isEmpty() })
+                }
+                .take(maxPhotos)
+            if (candidates.isEmpty()) {
+                showToast("All gallery photos are already face-indexed")
+                return@launch
+            }
+            _isScanningFaces.value = true
+            _faceScanProgress.value = 0 to candidates.size
+            val batch = mutableMapOf<String, List<DetectedFaceData>>()
+            try {
+                candidates.forEachIndexed { idx, item ->
+                    val detected = withContext(Dispatchers.IO) {
+                        FaceDetectorNative.detectFaces(ctx, item.uriString)
+                    }
+                    if (detected.isNotEmpty()) {
+                        batch[item.id] = detected
+                    }
+                    _faceScanProgress.value = (idx + 1) to candidates.size
+                    if (batch.size >= 6) {
+                        val flush = batch.toMap()
+                        batch.clear()
+                        updateStore { st -> st.copy(facesMap = st.facesMap + flush) }
+                    }
+                }
+                if (batch.isNotEmpty()) {
+                    val flush = batch.toMap()
+                    updateStore { st -> st.copy(facesMap = st.facesMap + flush) }
+                }
+                showToast("Indexed faces across ${candidates.size} photos")
+            } finally {
+                _isScanningFaces.value = false
+            }
+        }
+    }
+
     fun saveFaceAngleCutout(
         profileId: String,
         sourceMediaId: String,
         angleCategory: String,
         cutoutBitmap: Bitmap,
-        hardnessPercent: Int
+        hardnessPercent: Int,
+        yawDeg: Int = 0,
+        pitchDeg: Int = 0,
+        rollDeg: Int = 0,
+        faceSignature: List<Float> = emptyList(),
+        replaceExistingId: String? = null
     ) {
         val ctx = getApplication<Application>()
         val recId = "angle_${UUID.randomUUID()}"
         viewModelScope.launch(Dispatchers.IO) {
             val filePath = FaceDetectorNative.saveCutoutPng(ctx, cutoutBitmap, recId)
+            val existingForProfile = _store.value.faceAngles.filter { it.profileId == profileId }
+            val duplicate = existingForProfile.find { it.id == replaceExistingId }
+                ?: FaceDetectorNative.findDuplicateAngle(existingForProfile, yawDeg, pitchDeg, rollDeg)
+            if (duplicate != null) {
+                runCatching { File(duplicate.cutoutFilePath).delete() }
+            }
             val record = FaceAngleRecord(
                 id = recId,
                 profileId = profileId,
@@ -362,15 +459,201 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 angleCategory = angleCategory,
                 cutoutFilePath = filePath,
                 hardnessPercent = hardnessPercent,
-                createdAtMs = System.currentTimeMillis()
+                createdAtMs = System.currentTimeMillis(),
+                yawDeg = yawDeg,
+                pitchDeg = pitchDeg,
+                rollDeg = rollDeg
             )
             withContext(Dispatchers.Main) {
                 updateStore { st ->
-                    st.copy(faceAngles = listOf(record) + st.faceAngles)
+                    val filteredAngles = if (duplicate != null) {
+                        st.faceAngles.filterNot { it.id == duplicate.id }
+                    } else {
+                        st.faceAngles
+                    }
+                    val updatedProfiles = if (faceSignature.isNotEmpty()) {
+                        st.faceProfiles.map { p ->
+                            if (p.id == profileId && p.signature.isEmpty()) {
+                                p.copy(anchorMediaId = sourceMediaId, signature = faceSignature)
+                            } else {
+                                p
+                            }
+                        }
+                    } else {
+                        st.faceProfiles
+                    }
+                    st.copy(
+                        faceProfiles = updatedProfiles,
+                        faceAngles = listOf(record) + filteredAngles
+                    )
                 }
-                showToast("Saved face mask cutout")
+                showToast(
+                    if (duplicate != null) "Replaced existing angle mask (no duplicate)"
+                    else "Saved unique angle mask"
+                )
             }
         }
+    }
+
+    suspend fun findUniqueAnglesForPerson(
+        profileId: String,
+        scanUnscannedLimit: Int = 60,
+        onProgress: (Int, Int) -> Unit = { _, _ -> }
+    ): List<PersonAngleCandidate> {
+        val ctx = getApplication<Application>()
+        val st = _store.value
+        val profile = st.faceProfiles.find { it.id == profileId } ?: return emptyList()
+        val existingAngles = st.faceAngles.filter { it.profileId == profileId }
+
+        var refSig = profile.signature
+        if (refSig.isEmpty()) {
+            val anchorMediaId = profile.anchorMediaId ?: existingAngles.firstOrNull()?.sourceMediaId
+            val anchorItem = anchorMediaId?.let { mid -> allMedia.value.find { it.id == mid } }
+            if (anchorItem != null) {
+                val anchorFaces = detectFacesForItem(anchorItem)
+                val firstSig = anchorFaces.firstOrNull { it.signature.isNotEmpty() }?.signature
+                if (!firstSig.isNullOrEmpty()) {
+                    refSig = firstSig
+                    updateStore { cur ->
+                        cur.copy(faceProfiles = cur.faceProfiles.map { p ->
+                            if (p.id == profileId) p.copy(anchorMediaId = anchorItem.id, signature = firstSig) else p
+                        })
+                    }
+                }
+            }
+        }
+
+        val photos = allMedia.value.filter { it.kind == MediaKind.PHOTO && !it.isVaulted }
+        val toScan = photos
+            .filter { it.detectedFaces.isEmpty() || it.detectedFaces.any { f -> f.signature.isEmpty() } }
+            .take(scanUnscannedLimit)
+        if (toScan.isNotEmpty()) {
+            val scannedBatch = mutableMapOf<String, List<DetectedFaceData>>()
+            toScan.forEachIndexed { idx, item ->
+                val detected = withContext(Dispatchers.IO) {
+                    FaceDetectorNative.detectFaces(ctx, item.uriString)
+                }
+                if (detected.isNotEmpty()) scannedBatch[item.id] = detected
+                onProgress(idx + 1, toScan.size)
+            }
+            if (scannedBatch.isNotEmpty()) {
+                updateStore { cur -> cur.copy(facesMap = cur.facesMap + scannedBatch) }
+            }
+        }
+
+        val latestFacesMap = _store.value.facesMap
+        val rawMatches = mutableListOf<PersonAngleCandidate>()
+        for (item in photos) {
+            val faces = latestFacesMap[item.id] ?: item.detectedFaces
+            if (faces.isEmpty()) continue
+            val isSolo = faces.size == 1
+            val isAnchor = item.id == profile.anchorMediaId || existingAngles.any { it.sourceMediaId == item.id }
+            val bestMatch = if (refSig.isNotEmpty()) {
+                faces.mapNotNull { f ->
+                    val sim = FaceDetectorNative.faceSimilarity(f.signature, refSig)
+                    if (sim >= 0.76f || isAnchor) f to sim else null
+                }.maxByOrNull { it.second }
+            } else if (isAnchor) {
+                faces.firstOrNull()?.let { it to 1f }
+            } else {
+                null
+            }
+            if (bestMatch != null) {
+                rawMatches += PersonAngleCandidate(
+                    item = item,
+                    face = bestMatch.first,
+                    similarity = bestMatch.second,
+                    isSoloPhoto = isSolo
+                )
+            }
+        }
+
+        // Prioritize solo ("Only Person") shots + best match + highest resolution, then keep only unique angles (>=13 deg apart)
+        val prioritized = rawMatches.sortedWith(
+            compareByDescending<PersonAngleCandidate> { it.isSoloPhoto }
+                .thenByDescending { it.similarity }
+                .thenByDescending { it.item.width * it.item.height }
+        )
+
+        val unique = mutableListOf<PersonAngleCandidate>()
+        for (cand in prioritized) {
+            val dupInSaved = FaceDetectorNative.findDuplicateAngle(
+                existing = existingAngles,
+                yawDeg = cand.face.yawDeg,
+                pitchDeg = cand.face.pitchDeg,
+                rollDeg = cand.face.rollDeg
+            )
+            if (dupInSaved != null) continue
+
+            val dupInBatch = unique.any { picked ->
+                FaceDetectorNative.angleDistanceDeg(
+                    picked.face.yawDeg, picked.face.pitchDeg, picked.face.rollDeg,
+                    cand.face.yawDeg, cand.face.pitchDeg, cand.face.rollDeg
+                ) < 13f
+            }
+            if (!dupInBatch) {
+                unique += cand
+            }
+        }
+        return unique
+    }
+
+    suspend fun batchSaveUniqueAngles(
+        profileId: String,
+        candidates: List<PersonAngleCandidate>,
+        includeHeadAndHair: Boolean = true,
+        hardnessPercent: Int = 88
+    ): Int {
+        if (candidates.isEmpty()) return 0
+        val ctx = getApplication<Application>()
+        val createdRecords = mutableListOf<FaceAngleRecord>()
+        withContext(Dispatchers.IO) {
+            for (cand in candidates) {
+                val full = ImageFilterEngine.loadDecodedBitmap(ctx, cand.item.uriString, 1400) ?: continue
+                val (cropped, cropRect) = FaceDetectorNative.cropAroundFace(full, cand.face, includeHeadAndHair)
+                full.recycle()
+                val cutout = FaceDetectorNative.generateFaceCutoutBitmap(
+                    croppedSource = cropped,
+                    cropNormRect = cropRect,
+                    face = cand.face,
+                    includeHeadAndHair = includeHeadAndHair,
+                    featherPercent = hardnessPercent,
+                    strokes = emptyList()
+                )
+                cropped.recycle()
+                val recId = "angle_${UUID.randomUUID()}"
+                val filePath = FaceDetectorNative.saveCutoutPng(ctx, cutout, recId)
+                cutout.recycle()
+                createdRecords += FaceAngleRecord(
+                    id = recId,
+                    profileId = profileId,
+                    sourceMediaId = cand.item.id,
+                    angleCategory = cand.face.angleCategory,
+                    cutoutFilePath = filePath,
+                    hardnessPercent = hardnessPercent,
+                    createdAtMs = System.currentTimeMillis(),
+                    yawDeg = cand.face.yawDeg,
+                    pitchDeg = cand.face.pitchDeg,
+                    rollDeg = cand.face.rollDeg
+                )
+            }
+        }
+        if (createdRecords.isNotEmpty()) {
+            updateStore { st ->
+                val curExisting = st.faceAngles.filter { it.profileId == profileId }
+                val nonDup = createdRecords.filter { rec ->
+                    FaceDetectorNative.findDuplicateAngle(
+                        curExisting,
+                        rec.yawDeg,
+                        rec.pitchDeg,
+                        rec.rollDeg
+                    ) == null
+                }
+                st.copy(faceAngles = nonDup + st.faceAngles)
+            }
+            showToast("Saved ${createdRecords.size} unique angle mask(s)")
+        }
+        return createdRecords.size
     }
 
     fun deleteFaceAngle(angleId: String) {

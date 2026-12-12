@@ -52,6 +52,7 @@ import com.kromavault.gallery.data.MainTab
 import com.kromavault.gallery.data.MediaExportHelper
 import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.MediaKind
+import com.kromavault.gallery.data.MediaTypeTab
 import com.kromavault.gallery.ui.KromaViewModel
 import com.kromavault.gallery.ui.screens.FaceCutoutScreen
 import com.kromavault.gallery.ui.screens.FacesScreen
@@ -108,6 +109,8 @@ fun KromaAppRoot(vm: KromaViewModel) {
     val filter by vm.filter.collectAsState()
     val permissionStatus by vm.permissionStatus.collectAsState()
     val isLoadingMedia by vm.isLoadingMedia.collectAsState()
+    val isScanningFaces by vm.isScanningFaces.collectAsState()
+    val faceScanProgress by vm.faceScanProgress.collectAsState()
     val vaultUnlocked by vm.vaultUnlocked.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
 
@@ -211,11 +214,15 @@ fun KromaAppRoot(vm: KromaViewModel) {
                         MainTab.PHOTOS -> PhotosScreen(
                             items = visibleGalleryMedia,
                             folders = folders,
+                            faceProfiles = store.faceProfiles,
+                            faceAngles = store.faceAngles,
                             filter = filter,
                             gridDensity = store.gridDensity,
                             darkMode = store.darkMode,
                             permissionStatus = permissionStatus,
                             isLoadingMedia = isLoadingMedia,
+                            isScanningFaces = isScanningFaces,
+                            faceScanProgress = faceScanProgress,
                             onRequestPermissions = {
                                 permissionLauncher.launch(DeviceMediaScanner.requiredVisualPermissions())
                             },
@@ -230,9 +237,15 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             onCycleGridDensity = { vm.cycleGridDensity() },
                             onSetGridDensity = { vm.setGridDensity(it) },
                             onToggleDarkMode = { vm.toggleDarkMode() },
+                            onScanGalleryFaces = { vm.scanGalleryFaces() },
                             onOpenViewer = { item ->
                                 viewerItems = visibleGalleryMedia
                                 viewerInitialId = item.id
+                            },
+                            onEditItem = { item -> editorItem = item },
+                            onMakeFaceMask = { item ->
+                                pendingMaskPhoto = item
+                                scope.launch { pagerState.animateScrollToPage(MainTab.FACES.ordinal) }
                             },
                             onLaunchSlideshow = { list -> slideshowItems = list },
                             onOpenReelStudio = openReelStudio,
@@ -240,14 +253,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             onMoveToFolder = { ids, fid -> vm.moveItemsToFolder(ids, fid) },
                             onVaultItems = { ids -> vm.setVaulted(ids, true) },
                             onShareItems = { items -> MediaExportHelper.shareMediaItems(context, items) },
-                            onSaveDownloads = { items ->
-                                scope.launch {
-                                    val saved = withContext(Dispatchers.IO) {
-                                        MediaExportHelper.saveMediaItemsToDownloads(context, items)
-                                    }
-                                    vm.showToast("Saved $saved item(s) to Downloads")
-                                }
-                            },
+                            onSetAsWallpaper = { item -> MediaExportHelper.openSetAsWallpaper(context, item) },
                             onSaveZip = { items ->
                                 scope.launch {
                                     val ok = withContext(Dispatchers.IO) {
@@ -292,6 +298,21 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             onDeleteProfile = { id -> vm.deleteFaceProfile(id) },
                             onDeleteAngle = { id -> vm.deleteFaceAngle(id) },
                             onDetectFaces = { item -> vm.detectFacesForItem(item) },
+                            onFindUniqueAnglesForPerson = { pid, onProg ->
+                                vm.findUniqueAnglesForPerson(pid, onProgress = onProg)
+                            },
+                            onBatchSaveUniqueAngles = { pid, candidates ->
+                                vm.batchSaveUniqueAngles(pid, candidates)
+                            },
+                            onSearchPhotosByPerson = { pid ->
+                                vm.updateFilter {
+                                    it.copy(
+                                        selectedFaceProfileId = pid,
+                                        typeTab = MediaTypeTab.ALL
+                                    )
+                                }
+                                scope.launch { pagerState.animateScrollToPage(MainTab.PHOTOS.ordinal) }
+                            },
                             onOpenCutoutStudio = { item, face, profileId, angle ->
                                 cutoutState = CutoutLaunchState(item, face, profileId, angle)
                             },
@@ -350,14 +371,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
                     onToggleFavorite = { id -> vm.toggleFavorite(listOf(id)) },
                     onToggleVault = { id, vaulted -> vm.setVaulted(listOf(id), vaulted) },
                     onRenameItem = { id, title -> vm.renameItem(id, title) },
-                    onSaveToDownloads = { item ->
-                        scope.launch {
-                            val saved = withContext(Dispatchers.IO) {
-                                MediaExportHelper.saveMediaItemsToDownloads(context, listOf(item))
-                            }
-                            if (saved > 0) vm.showToast("Saved to Downloads/KromaVault")
-                        }
-                    },
+                    onSetAsWallpaper = { item -> MediaExportHelper.openSetAsWallpaper(context, item) },
                     onShareItem = { item -> MediaExportHelper.shareMediaItems(context, listOf(item)) },
                     onDeleteItem = { item ->
                         vm.deleteMediaItems(listOf(item)) { sender ->
@@ -410,12 +424,24 @@ fun KromaAppRoot(vm: KromaViewModel) {
                     mediaItem = state.item,
                     selectedFace = state.face,
                     profiles = store.faceProfiles,
+                    existingAngles = store.faceAngles,
                     initialProfileId = state.targetProfileId,
                     initialAngleCategory = state.targetAngle,
                     onClose = { cutoutState = null },
                     onCreateProfileQuick = { name -> vm.createFaceProfile(name, "") },
-                    onSaveCutoutToProfile = { profileId, mediaId, angle, bmp, hardness ->
-                        vm.saveFaceAngleCutout(profileId, mediaId, angle, bmp, hardness)
+                    onSaveCutoutToProfile = { profileId, mediaId, angle, bmp, hardness, yawDeg, pitchDeg, rollDeg, signature, replaceId ->
+                        vm.saveFaceAngleCutout(
+                            profileId = profileId,
+                            sourceMediaId = mediaId,
+                            angleCategory = angle,
+                            cutoutBitmap = bmp,
+                            hardnessPercent = hardness,
+                            yawDeg = yawDeg,
+                            pitchDeg = pitchDeg,
+                            rollDeg = rollDeg,
+                            faceSignature = signature,
+                            replaceExistingId = replaceId
+                        )
                     },
                     onNotify = { vm.showToast(it) }
                 )

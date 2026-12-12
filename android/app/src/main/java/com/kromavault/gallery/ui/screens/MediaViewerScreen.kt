@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -119,7 +120,7 @@ fun MediaViewerScreen(
     onToggleFavorite: (String) -> Unit,
     onToggleVault: (String, Boolean) -> Unit,
     onRenameItem: (String, String) -> Unit,
-    onSaveToDownloads: (MediaItem) -> Unit,
+    onSetAsWallpaper: (MediaItem) -> Unit,
     onShareItem: (MediaItem) -> Unit,
     onDeleteItem: (MediaItem) -> Unit
 ) {
@@ -495,7 +496,9 @@ fun MediaViewerScreen(
                     ) {
                         onToggleVault(currentItem.id, !currentItem.isVaulted)
                     }
-                    ViewerDockAction(Icons.Rounded.Download, "Save") { onSaveToDownloads(currentItem) }
+                    if (currentItem.kind == MediaKind.PHOTO) {
+                        ViewerDockAction(Icons.Rounded.Wallpaper, "Wallpaper") { onSetAsWallpaper(currentItem) }
+                    }
                     ViewerDockAction(Icons.Rounded.Delete, "Delete", tint = Color(0xFFF43F5E)) {
                         onDeleteItem(currentItem)
                     }

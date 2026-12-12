@@ -135,7 +135,8 @@ data class DetectedFaceData(
     val rollDeg: Int,
     val boundingBox: NormalizedRect,
     val faceMaskContour: List<NormalizedPoint>,
-    val headContour: List<NormalizedPoint>
+    val headContour: List<NormalizedPoint>,
+    val signature: List<Float> = emptyList()
 )
 
 @Immutable
@@ -176,7 +177,9 @@ data class FaceProfile(
     val id: String,
     val name: String,
     val notes: String,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val anchorMediaId: String? = null,
+    val signature: List<Float> = emptyList()
 )
 
 @Immutable
@@ -187,7 +190,10 @@ data class FaceAngleRecord(
     val angleCategory: String,
     val cutoutFilePath: String,
     val hardnessPercent: Int,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    val yawDeg: Int = 0,
+    val pitchDeg: Int = 0,
+    val rollDeg: Int = 0
 )
 
 @Immutable
@@ -213,10 +219,14 @@ data class GalleryFilterState(
     val typeTab: MediaTypeTab = MediaTypeTab.ALL,
     val sortOrder: SortOrder = SortOrder.NEWEST,
     val orientation: OrientationFilter = OrientationFilter.ALL,
-    val folderId: String = "all"
+    val folderId: String = "all",
+    val onlySinglePerson: Boolean = false,
+    val selectedFaceProfileId: String? = null
 ) {
     val hasNonDefaultOptions: Boolean
         get() = sortOrder != SortOrder.NEWEST ||
             orientation != OrientationFilter.ALL ||
-            folderId != "all"
+            folderId != "all" ||
+            onlySinglePerson ||
+            selectedFaceProfileId != null
 }

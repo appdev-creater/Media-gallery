@@ -35,14 +35,15 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -71,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kromavault.gallery.data.BrushStroke
 import com.kromavault.gallery.data.DetectedFaceData
+import com.kromavault.gallery.data.FaceAngleRecord
 import com.kromavault.gallery.data.FaceDetectorNative
 import com.kromavault.gallery.data.FaceProfile
 import com.kromavault.gallery.data.ImageFilterEngine
@@ -82,14 +84,15 @@ import com.kromavault.gallery.ui.theme.SapphireLight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private val ANGLE_CATEGORIES = listOf(
+private val ANGLE_PRESET_TAGS = listOf(
     "Front",
-    "Three-Quarter Left",
-    "Three-Quarter Right",
+    "3/4 Left",
+    "3/4 Right",
     "Profile Left",
     "Profile Right",
-    "High Angle",
-    "Low Angle"
+    "High",
+    "Low",
+    "Tilt"
 )
 
 @Composable
@@ -97,6 +100,7 @@ fun FaceCutoutScreen(
     mediaItem: MediaItem,
     selectedFace: DetectedFaceData,
     profiles: List<FaceProfile>,
+    existingAngles: List<FaceAngleRecord> = emptyList(),
     initialProfileId: String?,
     initialAngleCategory: String?,
     onClose: () -> Unit,
@@ -106,7 +110,12 @@ fun FaceCutoutScreen(
         sourceMediaId: String,
         angleCategory: String,
         cutoutBitmap: Bitmap,
-        hardnessPercent: Int
+        hardnessPercent: Int,
+        yawDeg: Int,
+        pitchDeg: Int,
+        rollDeg: Int,
+        faceSignature: List<Float>,
+        replaceExistingId: String?
     ) -> Unit,
     onNotify: (String) -> Unit
 ) {
@@ -132,6 +141,22 @@ fun FaceCutoutScreen(
         if (targetProfileId == null && profiles.isNotEmpty()) {
             targetProfileId = profiles.first().id
         }
+    }
+
+    val duplicateAngle = remember(
+        existingAngles,
+        targetProfileId,
+        selectedFace.yawDeg,
+        selectedFace.pitchDeg,
+        selectedFace.rollDeg
+    ) {
+        val pid = targetProfileId ?: return@remember null
+        FaceDetectorNative.findDuplicateAngle(
+            existing = existingAngles.filter { it.profileId == pid },
+            yawDeg = selectedFace.yawDeg,
+            pitchDeg = selectedFace.pitchDeg,
+            rollDeg = selectedFace.rollDeg
+        )
     }
 
     LaunchedEffect(mediaItem.id, selectedFace.id, includeHeadAndHair) {
@@ -195,7 +220,7 @@ fun FaceCutoutScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Face Mask Studio", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     Text(
-                        "Draw or erase edges directly on mask",
+                        "Yaw ${selectedFace.yawDeg}° · Pitch ${selectedFace.pitchDeg}° · Roll ${selectedFace.rollDeg}°",
                         fontSize = 11.sp,
                         color = Color(0xFF9CA3AF)
                     )
@@ -267,7 +292,6 @@ fun FaceCutoutScreen(
                                 )
                             }
                     ) {
-                        // Subtle dark checkerboard
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val cell = 24f
                             val cols = (size.width / cell).toInt() + 1
@@ -291,7 +315,6 @@ fun FaceCutoutScreen(
                             modifier = Modifier.fillMaxSize()
                         )
 
-                        // Active drag feedback stroke overlay
                         if (activePoints.isNotEmpty()) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val color = if (isEraseMode) Color(0x88F43F5E) else Color(0x8860A5FA)
@@ -316,9 +339,8 @@ fun FaceCutoutScreen(
                     .background(Color(0xFF10131B), RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .verticalScroll(rememberScrollState())
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                // Cutout Mode & Brush Tools
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -380,7 +402,6 @@ fun FaceCutoutScreen(
                     }
                 }
 
-                // Feather slider
                 Column {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -396,22 +417,49 @@ fun FaceCutoutScreen(
                     )
                 }
 
-                // Angle Category Chips
+                // Unlimited Angle Label + Quick Tags
+                OutlinedTextField(
+                    value = angleCategory,
+                    onValueChange = { angleCategory = it },
+                    label = { Text("Angle Label (unlimited unique angles)", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
-                    items(ANGLE_CATEGORIES) { cat ->
-                        val active = angleCategory == cat
+                    item {
+                        val isExact = angleCategory == selectedFace.angleCategory
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isExact) Color.White else Color(0xFF1D2230),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { angleCategory = selectedFace.angleCategory }
+                        ) {
+                            Text(
+                                text = "Auto (${selectedFace.angleCategory})",
+                                color = if (isExact) Color.Black else Color(0xFFD1D5DB),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    items(ANGLE_PRESET_TAGS) { tag ->
+                        val tagged = "$tag (${selectedFace.yawDeg}°/${selectedFace.pitchDeg}°)"
+                        val active = angleCategory == tagged
                         Surface(
                             shape = CircleShape,
                             color = if (active) Color.White else Color(0xFF1D2230),
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .clickable { angleCategory = cat }
+                                .clickable { angleCategory = tagged }
                         ) {
                             Text(
-                                text = cat,
+                                text = tag,
                                 color = if (active) Color.Black else Color(0xFFD1D5DB),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
@@ -455,7 +503,39 @@ fun FaceCutoutScreen(
                     }
                 }
 
-                // Save / Download Actions
+                // Non-duplicate angle protection notice
+                if (targetProfileId != null) {
+                    val isDup = duplicateAngle != null
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isDup) Color(0x2AF59E0B) else Color(0x2410B981),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (isDup) Icons.Rounded.Info else Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = if (isDup) Color(0xFFFBBF24) else Color(0xFF34D399),
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = if (duplicateAngle != null) {
+                                    "Matches saved angle (${duplicateAngle.angleCategory}) — saving will replace it (no duplicate)"
+                                } else {
+                                    "New unique angle (${selectedFace.yawDeg}° / ${selectedFace.pitchDeg}°) ready to add"
+                                },
+                                fontSize = 11.sp,
+                                color = if (isDup) Color(0xFFFDE68A) else Color(0xFFA7F3D0)
+                            )
+                        }
+                    }
+                }
+
+                // Save / Export PNG Actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -476,7 +556,7 @@ fun FaceCutoutScreen(
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Save PNG", fontSize = 13.sp)
+                        Text("Export PNG", fontSize = 13.sp)
                     }
 
                     Button(
@@ -490,20 +570,29 @@ fun FaceCutoutScreen(
                             onSaveCutoutToProfile(
                                 pid,
                                 mediaItem.id,
-                                angleCategory,
+                                angleCategory.ifBlank { selectedFace.angleCategory },
                                 bmp,
-                                hardnessPercent.toInt()
+                                hardnessPercent.toInt(),
+                                selectedFace.yawDeg,
+                                selectedFace.pitchDeg,
+                                selectedFace.rollDeg,
+                                selectedFace.signature,
+                                duplicateAngle?.id
                             )
                             onClose()
                         },
                         enabled = previewCutout != null && targetProfileId != null,
                         colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1.3f)
+                        modifier = Modifier.weight(1.35f)
                     ) {
                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Save to Profile", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (duplicateAngle != null) "Replace Angle Mask" else "Save Unique Mask",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }

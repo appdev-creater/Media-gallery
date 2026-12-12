@@ -94,7 +94,8 @@ class KromaRepository(private val context: Context) {
                                 box.optInt("h")
                             ),
                             faceMaskContour = f.optJSONArray("faceMask").toPointsList(),
-                            headContour = f.optJSONArray("head").toPointsList()
+                            headContour = f.optJSONArray("head").toPointsList(),
+                            signature = f.optJSONArray("signature").toFloatList()
                         )
                     }
                     facesMap[k] = list
@@ -123,7 +124,9 @@ class KromaRepository(private val context: Context) {
                         id = o.optString("id"),
                         name = o.optString("name"),
                         notes = o.optString("notes"),
-                        createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis())
+                        createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                        anchorMediaId = o.optString("anchorMediaId").takeIf { it.isNotBlank() },
+                        signature = o.optJSONArray("signature").toFloatList()
                     )
                 }
             }
@@ -139,7 +142,10 @@ class KromaRepository(private val context: Context) {
                         angleCategory = o.optString("angleCategory"),
                         cutoutFilePath = o.optString("cutoutFilePath"),
                         hardnessPercent = o.optInt("hardnessPercent", 85),
-                        createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis())
+                        createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
+                        yawDeg = o.optInt("yawDeg", 0),
+                        pitchDeg = o.optInt("pitchDeg", 0),
+                        rollDeg = o.optInt("rollDeg", 0)
                     )
                 }
             }
@@ -217,6 +223,7 @@ class KromaRepository(private val context: Context) {
                             })
                             put("faceMask", f.faceMaskContour.toJsonArray())
                             put("head", f.headContour.toJsonArray())
+                            put("signature", f.signature.toJsonFloatArray())
                         })
                     }
                     facesObj.put(k, arr)
@@ -242,6 +249,8 @@ class KromaRepository(private val context: Context) {
                         put("name", p.name)
                         put("notes", p.notes)
                         put("createdAtMs", p.createdAtMs)
+                        if (!p.anchorMediaId.isNullOrBlank()) put("anchorMediaId", p.anchorMediaId)
+                        put("signature", p.signature.toJsonFloatArray())
                     })
                 }
             })
@@ -256,6 +265,9 @@ class KromaRepository(private val context: Context) {
                         put("cutoutFilePath", a.cutoutFilePath)
                         put("hardnessPercent", a.hardnessPercent)
                         put("createdAtMs", a.createdAtMs)
+                        put("yawDeg", a.yawDeg)
+                        put("pitchDeg", a.pitchDeg)
+                        put("rollDeg", a.rollDeg)
                     })
                 }
             })
@@ -298,5 +310,18 @@ class KromaRepository(private val context: Context) {
                 put("y", pt.y)
             })
         }
+    }
+
+    private fun JSONArray?.toFloatList(): List<Float> {
+        if (this == null) return emptyList()
+        val list = mutableListOf<Float>()
+        for (i in 0 until length()) {
+            list += optDouble(i, 0.0).toFloat()
+        }
+        return list
+    }
+
+    private fun List<Float>.toJsonFloatArray(): JSONArray = JSONArray().apply {
+        forEach { v -> put(v.toDouble()) }
     }
 }

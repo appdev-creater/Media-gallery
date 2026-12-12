@@ -290,4 +290,21 @@ object MediaExportHelper {
         }
         return context.contentResolver.openInputStream(Uri.parse(item.uriString))?.use { it.readBytes() }
     }
+
+    fun openSetAsWallpaper(context: Context, item: MediaItem) {
+        try {
+            val uri = Uri.parse(item.uriString)
+            val intent = Intent(Intent.ACTION_ATTACH_DATA).apply {
+                addCategory(Intent.CATEGORY_DEFAULT)
+                setDataAndType(uri, "image/*")
+                putExtra("mimeType", "image/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, "Set Photo As").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (_: Exception) {
+            Toast.makeText(context, "Could not open wallpaper picker", Toast.LENGTH_SHORT).show()
+        }
+    }
 }

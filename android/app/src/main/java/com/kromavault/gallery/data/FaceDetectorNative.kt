@@ -9,16 +9,21 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.Face
 import com.google.mlkit.vision.face.FaceContour
 import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.google.mlkit.vision.face.FaceLandmark
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 data class BrushStroke(
     val points: List<Pair<Float, Float>>, // normalized 0..1 inside cropped cutout bitmap
@@ -99,15 +104,18 @@ object FaceDetectorNative {
                             }
                         }
 
+                        val sig = computeGeometricSignature(face, box.width().toFloat(), box.height().toFloat())
+
                         DetectedFaceData(
                             id = "face_${idx + 1}_${nx}_${ny}",
-                            angleCategory = angleCategory,
+                            angleCategory = formatAngleLabel(yawDeg, pitchDeg, rollDeg),
                             yawDeg = yawDeg,
                             pitchDeg = pitchDeg,
                             rollDeg = rollDeg,
                             boundingBox = NormalizedRect(nx, ny, nw, nh),
                             faceMaskContour = faceMaskContour,
-                            headContour = headContour
+                            headContour = headContour,
+                            signature = sig
                         )
                     }
                     detector.close()
@@ -239,5 +247,107 @@ object FaceDetectorNative {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         }
         return file.absolutePath
+    }
+
+    fun formatAngleLabel(yawDeg: Int, pitchDeg: Int, rollDeg: Int): String {
+        val base = when {
+            pitchDeg >= 18 -> "High"
+            pitchDeg <= -18 -> "Low"
+            yawDeg <= -48 -> "Profile Left"
+            yawDeg < -14 -> "3/4 Left"
+            yawDeg >= 48 -> "Profile Right"
+            yawDeg > 14 -> "3/4 Right"
+            else -> "Front"
+        }
+        val extra = when {
+            abs(rollDeg) >= 18 -> " Tilt ${rollDeg}°"
+            else -> ""
+        }
+        return "$base (${yawDeg}°/${pitchDeg}°)$extra"
+    }
+
+    fun angleDistanceDeg(
+        yaw1: Int,
+        pitch1: Int,
+        roll1: Int,
+        yaw2: Int,
+        pitch2: Int,
+        roll2: Int
+    ): Float {
+        val dy = (yaw1 - yaw2).toFloat()
+        val dp = (pitch1 - pitch2).toFloat()
+        val dr = (roll1 - roll2).toFloat() * 0.45f
+        return sqrt(dy * dy + dp * dp + dr * dr)
+    }
+
+    fun findDuplicateAngle(
+        existing: List<FaceAngleRecord>,
+        yawDeg: Int,
+        pitchDeg: Int,
+        rollDeg: Int,
+        thresholdDeg: Float = 13f
+    ): FaceAngleRecord? {
+        return existing
+            .map { rec -> rec to angleDistanceDeg(rec.yawDeg, rec.pitchDeg, rec.rollDeg, yawDeg, pitchDeg, rollDeg) }
+            .filter { it.second <= thresholdDeg }
+            .minByOrNull { it.second }
+            ?.first
+    }
+
+    fun faceSimilarity(sigA: List<Float>, sigB: List<Float>): Float {
+        if (sigA.isEmpty() || sigB.isEmpty() || sigA.size != sigB.size) return 0f
+        var dot = 0f
+        var normA = 0f
+        var normB = 0f
+        for (i in sigA.indices) {
+            val a = sigA[i]
+            val b = sigB[i]
+            dot += a * b
+            normA += a * a
+            normB += b * b
+        }
+        val denom = sqrt(normA) * sqrt(normB)
+        if (denom <= 1e-5f) return 0f
+        return (dot / denom).coerceIn(0f, 1f)
+    }
+
+    private fun computeGeometricSignature(face: Face, boxW: Float, boxH: Float): List<Float> {
+        val scale = max(1f, hypot(boxW.toDouble(), boxH.toDouble()).toFloat())
+        val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
+        val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
+        val nose = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
+        val mouthLeft = face.getLandmark(FaceLandmark.MOUTH_LEFT)?.position
+        val mouthRight = face.getLandmark(FaceLandmark.MOUTH_RIGHT)?.position
+        val mouthBottom = face.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position
+        val leftCheek = face.getLandmark(FaceLandmark.LEFT_CHEEK)?.position
+        val rightCheek = face.getLandmark(FaceLandmark.RIGHT_CHEEK)?.position
+
+        fun dist(a: android.graphics.PointF?, b: android.graphics.PointF?): Float {
+            if (a == null || b == null) return 0f
+            return hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()).toFloat() / scale
+        }
+
+        val interEye = dist(leftEye, rightEye).coerceAtLeast(0.05f)
+        val mouthW = dist(mouthLeft, mouthRight)
+        val eyeToNoseL = dist(leftEye, nose)
+        val eyeToNoseR = dist(rightEye, nose)
+        val noseToMouth = dist(nose, mouthBottom)
+        val cheekW = dist(leftCheek, rightCheek)
+        val eyeToMouthL = dist(leftEye, mouthLeft)
+        val eyeToMouthR = dist(rightEye, mouthRight)
+        val aspect = (boxW / boxH.coerceAtLeast(1f)).coerceIn(0.4f, 1.8f)
+
+        val vec = listOf(
+            aspect,
+            interEye,
+            mouthW / interEye,
+            ((eyeToNoseL + eyeToNoseR) * 0.5f) / interEye,
+            noseToMouth / interEye,
+            cheekW / interEye,
+            ((eyeToMouthL + eyeToMouthR) * 0.5f) / interEye,
+            abs(eyeToNoseL - eyeToNoseR) / interEye
+        )
+        val norm = sqrt(vec.sumOf { (it * it).toDouble() }).toFloat().coerceAtLeast(1e-4f)
+        return vec.map { it / norm }
     }
 }

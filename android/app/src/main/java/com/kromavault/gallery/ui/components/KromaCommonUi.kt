@@ -15,6 +15,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -44,6 +45,8 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -85,11 +88,14 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
+import com.kromavault.gallery.data.FaceAngleRecord
+import com.kromavault.gallery.data.FaceProfile
 import com.kromavault.gallery.data.ImageFilterEngine
 import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.MediaKind
 import com.kromavault.gallery.ui.theme.SapphireBlue
 import com.kromavault.gallery.ui.theme.SapphireLight
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -559,6 +565,8 @@ fun SelectedDetailsBottomSheet(
     onDismiss: () -> Unit,
     onLaunchSlideshow: () -> Unit,
     onCreateShortVideo: () -> Unit,
+    onEditSingle: (() -> Unit)? = null,
+    onMakeFaceMaskSingle: (() -> Unit)? = null,
     onSaveZip: () -> Unit,
     onShare: () -> Unit,
     onNotify: (String) -> Unit
@@ -567,6 +575,8 @@ fun SelectedDetailsBottomSheet(
     val context = LocalContext.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val isSingle = items.size == 1
+    val singleItem = items.first()
     val totalBytes = remember(items) { items.sumOf { it.sizeBytes } }
     val photoCount = remember(items) { items.count { it.kind == MediaKind.PHOTO } }
     val videoCount = remember(items) { items.count { it.kind == MediaKind.VIDEO } }
@@ -595,14 +605,18 @@ fun SelectedDetailsBottomSheet(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (items.size == 1) items.first().title else "${items.size} Selected Files",
+                        text = if (isSingle) singleItem.title else "${items.size} Selected Files",
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Total ${formatBytes(totalBytes)} · $formats",
+                        text = if (isSingle) {
+                            "${formatBytes(totalBytes)} · $formats · ${singleItem.width}×${singleItem.height}"
+                        } else {
+                            "Total ${formatBytes(totalBytes)} · $formats"
+                        },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -614,110 +628,158 @@ fun SelectedDetailsBottomSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // Dynamic Instant Studio Actions directly from Selection
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        onDismiss()
-                        onLaunchSlideshow()
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        Icons.Rounded.Slideshow,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(17.dp)
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "Slideshow",
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        onDismiss()
-                        onCreateShortVideo()
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Short Video", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-
-            Spacer(Modifier.height(14.dp))
-
-            DetailStatRow("Selected Items", "${items.size} files")
-            DetailStatRow("Combined Size", formatBytes(totalBytes))
-            val breakdownParts = buildList {
-                if (photoCount > 0) add("$photoCount photo")
-                if (videoCount > 0) add("$videoCount video")
-                if (audioCount > 0) add("$audioCount audio")
-            }.joinToString(" · ")
-            DetailStatRow("Breakdown", breakdownParts.ifEmpty { "Media" })
-            DetailStatRow("Formats", formats.ifEmpty { "Mixed" })
-            DetailStatRow("Date Span", "${formatDateShort(earliest)} – ${formatDateShort(latest)}")
-
-            Spacer(Modifier.height(12.dp))
-            Text(
-                text = "Selected Queue (${items.size})",
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(8.dp))
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 210.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentPadding = PaddingValues(vertical = 4.dp)
-            ) {
-                items(items, key = { it.id }) { item ->
+            if (isSingle) {
+                if (singleItem.kind == MediaKind.PHOTO && (onEditSingle != null || onMakeFaceMaskSingle != null)) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        MediaThumbnailView(
-                            item = item,
-                            showBadges = false,
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${item.fileExtension.uppercase()} · ${formatBytes(item.sizeBytes)}",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        if (onEditSingle != null) {
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onEditSingle()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Edit Photo", color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (onMakeFaceMaskSingle != null) {
+                            Button(
+                                onClick = {
+                                    onDismiss()
+                                    onMakeFaceMaskSingle()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Face, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Face Mask", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    Spacer(Modifier.height(12.dp))
+                }
+            } else {
+                // Multi-Selection Batch Studio Actions
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onLaunchSlideshow()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Slideshow,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Slideshow",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            onDismiss()
+                            onCreateShortVideo()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Short Video", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+
+            if (isSingle) {
+                DetailStatRow("Album", singleItem.bucketName)
+                DetailStatRow("Dimensions", "${singleItem.width} × ${singleItem.height}")
+                DetailStatRow("Size", formatBytes(totalBytes))
+                DetailStatRow("Format", formats.ifEmpty { singleItem.mimeType })
+                DetailStatRow("Date", formatDateShort(singleItem.createdAtMs))
+            } else {
+                DetailStatRow("Selected Items", "${items.size} files")
+                DetailStatRow("Combined Size", formatBytes(totalBytes))
+                val breakdownParts = buildList {
+                    if (photoCount > 0) add("$photoCount photo")
+                    if (videoCount > 0) add("$videoCount video")
+                    if (audioCount > 0) add("$audioCount audio")
+                }.joinToString(" · ")
+                DetailStatRow("Breakdown", breakdownParts.ifEmpty { "Media" })
+                DetailStatRow("Formats", formats.ifEmpty { "Mixed" })
+                DetailStatRow("Date Span", "${formatDateShort(earliest)} – ${formatDateShort(latest)}")
+
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = "Selected Queue (${items.size})",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(8.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 210.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentPadding = PaddingValues(vertical = 4.dp)
+                ) {
+                    items(items, key = { it.id }) { item ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MediaThumbnailView(
+                                item = item,
+                                showBadges = false,
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${item.fileExtension.uppercase()} · ${formatBytes(item.sizeBytes)}",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    }
                 }
             }
 
@@ -730,12 +792,12 @@ fun SelectedDetailsBottomSheet(
                 OutlinedButton(
                     onClick = {
                         val summary = buildString {
-                            appendLine("${items.size} Selected Files · ${formatBytes(totalBytes)}")
+                            appendLine("${items.size} Selected · ${formatBytes(totalBytes)}")
                             items.forEach { appendLine("• ${it.title}.${it.fileExtension} (${formatBytes(it.sizeBytes)})") }
                         }
                         val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cb.setPrimaryClip(ClipData.newPlainText("Kroma Vault Summary", summary))
-                        onNotify("Copied summary to clipboard")
+                        onNotify("Copied info to clipboard")
                     },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f)
@@ -745,17 +807,19 @@ fun SelectedDetailsBottomSheet(
                     Text("Copy", fontSize = 12.sp)
                 }
 
-                OutlinedButton(
-                    onClick = {
-                        onDismiss()
-                        onSaveZip()
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(5.dp))
-                    Text("Save ZIP", fontSize = 12.sp)
+                if (!isSingle) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onSaveZip()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Save ZIP", fontSize = 12.sp)
+                    }
                 }
 
                 Button(
@@ -773,6 +837,64 @@ fun SelectedDetailsBottomSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+fun FaceBubbleAvatar(
+    profile: FaceProfile,
+    angles: List<FaceAngleRecord>,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val thumb = remember(profile.id, angles) {
+        angles.firstOrNull { it.profileId == profile.id }
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(62.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 3.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(CircleShape)
+                .background(if (selected) SapphireBlue.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant)
+                .border(
+                    width = if (selected) 2.5.dp else 1.dp,
+                    color = if (selected) SapphireLight else MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
+                    shape = CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (thumb != null && File(thumb.cutoutFilePath).exists()) {
+                AsyncImage(
+                    model = File(thumb.cutoutFilePath),
+                    contentDescription = profile.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    Icons.Rounded.Face,
+                    contentDescription = profile.name,
+                    tint = if (selected) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = profile.name,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
