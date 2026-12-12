@@ -16,6 +16,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.util.Size
 import android.view.ViewGroup
@@ -88,10 +89,25 @@ class MainActivity : AppCompatActivity() {
         callback.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
     }
 
+    private var lastPermissionRequestStartedAt: Long = 0L
+
     private val mediaPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        val granted = hasMediaReadPermission()
+        val elapsedMs = System.currentTimeMillis() - lastPermissionRequestStartedAt
+        val fullVisual = hasFullVisualMediaPermission()
+        val limitedVisual = hasLimitedVisualMediaPermission()
+        val granted = fullVisual || limitedVisual
+
+        // If user explicitly tapped Allow and Android immediately suppressed the dialog (permanently denied),
+        // open App Info Settings so they can enable Photos & videos directly.
+        if (!granted && elapsedMs < 350L && userTriggeredPermissionRequest) {
+            userTriggeredPermissionRequest = false
+            openAppPermissionsSettings()
+        } else {
+            userTriggeredPermissionRequest = false
+        }
+
         webView.post {
             webView.evaluateJavascript(
                 "window.__onKromaMediaPermissionResult && window.__onKromaMediaPermissionResult($granted);",
@@ -100,31 +116,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Volatile
+    private var userTriggeredPermissionRequest: Boolean = false
+
     private fun requiredMediaPermissions(): Array<String> {
-        return when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            arrayOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_AUDIO,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+                Manifest.permission.READ_MEDIA_VIDEO
             )
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_AUDIO
-            )
-            else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        } else {
+            arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         }
     }
 
-    private fun hasMediaReadPermission(): Boolean {
-        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            listOf(
-                Manifest.permission.READ_MEDIA_IMAGES,
-                Manifest.permission.READ_MEDIA_VIDEO,
-                Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
-            )
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    private fun hasFullVisualMediaPermission(): Boolean {
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             listOf(
                 Manifest.permission.READ_MEDIA_IMAGES,
                 Manifest.permission.READ_MEDIA_VIDEO
@@ -134,6 +141,42 @@ class MainActivity : AppCompatActivity() {
         }
         return perms.any { perm ->
             ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private fun hasLimitedVisualMediaPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return false
+        if (hasFullVisualMediaPermission()) return false
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasAudioReadPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasMediaReadPermission(): Boolean {
+        return hasFullVisualMediaPermission() || hasLimitedVisualMediaPermission()
+    }
+
+    private fun openAppPermissionsSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null)
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            // Ignore if settings activity unavailable
         }
     }
 
@@ -493,8 +536,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun getMediaAccessInfo(): String {
+            return JSONObject().apply {
+                put("hasFullVisual", hasFullVisualMediaPermission())
+                put("hasLimitedVisual", hasLimitedVisualMediaPermission())
+                put("hasAudio", hasAudioReadPermission())
+                put("hasAnyVisual", hasMediaReadPermission())
+            }.toString()
+        }
+
+        @JavascriptInterface
+        fun openAppSettings() {
+            runOnUiThread {
+                openAppPermissionsSettings()
+            }
+        }
+
+        @JavascriptInterface
         fun requestMediaPermission() {
-            if (hasMediaReadPermission()) {
+            if (hasFullVisualMediaPermission()) {
                 webView.post {
                     webView.evaluateJavascript(
                         "window.__onKromaMediaPermissionResult && window.__onKromaMediaPermissionResult(true);",
@@ -503,6 +563,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 return
             }
+            userTriggeredPermissionRequest = true
+            lastPermissionRequestStartedAt = System.currentTimeMillis()
             runOnUiThread {
                 mediaPermissionLauncher.launch(requiredMediaPermissions())
             }
@@ -514,7 +576,7 @@ class MainActivity : AppCompatActivity() {
                 val safeLimit = limit.coerceIn(1, 500)
                 val items = mutableListOf<Pair<Long, JSONObject>>()
 
-                fun queryMediaStore(kind: String) {
+                fun queryMediaStore(kind: String, maxForKind: Int) {
                     val uri = when (kind) {
                         "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
                         "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
@@ -538,53 +600,58 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     try {
-                        contentResolver.query(
-                            uri,
-                            projection.toTypedArray(),
-                            null,
-                            null,
-                            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-                        )?.use { cursor ->
-                            val idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID)
+                        val cursor = try {
+                            contentResolver.query(
+                                uri,
+                                projection.toTypedArray(),
+                                null,
+                                null,
+                                "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                            )
+                        } catch (_: Exception) {
+                            contentResolver.query(uri, null, null, null, null)
+                        }
+                        cursor?.use { c ->
+                            val idCol = c.getColumnIndex(MediaStore.MediaColumns._ID)
                             if (idCol < 0) return@use
-                            val nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-                            val mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
-                            val sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                            val dateModCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                            val dateAddCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
-                            val wCol = cursor.getColumnIndex(MediaStore.MediaColumns.WIDTH)
-                            val hCol = cursor.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
-                            val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-                            val durCol = cursor.getColumnIndex(MediaStore.Audio.AudioColumns.DURATION)
+                            val nameCol = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                            val mimeCol = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE)
+                            val sizeCol = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                            val dateModCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                            val dateAddCol = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED)
+                            val wCol = c.getColumnIndex(MediaStore.MediaColumns.WIDTH)
+                            val hCol = c.getColumnIndex(MediaStore.MediaColumns.HEIGHT)
+                            val bucketCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                            val durCol = c.getColumnIndex(MediaStore.Audio.AudioColumns.DURATION)
 
                             var count = 0
-                            while (cursor.moveToNext() && count < safeLimit) {
+                            while (c.moveToNext() && count < maxForKind) {
                                 try {
-                                    val id = cursor.getLong(idCol)
-                                    val name = if (nameCol >= 0) cursor.getString(nameCol) else null
+                                    val id = c.getLong(idCol)
+                                    val name = if (nameCol >= 0) c.getString(nameCol) else null
                                     val safeName = name?.takeIf { it.isNotBlank() } ?: "media_$id"
-                                    val mime = if (mimeCol >= 0) cursor.getString(mimeCol) else null
+                                    val mime = if (mimeCol >= 0) c.getString(mimeCol) else null
                                     val defaultMime = when (kind) {
                                         "video" -> "video/mp4"
                                         "audio" -> "audio/mpeg"
                                         else -> "image/jpeg"
                                     }
-                                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
-                                    val dateMod = if (dateModCol >= 0) cursor.getLong(dateModCol) else 0L
-                                    val dateAdd = if (dateAddCol >= 0) cursor.getLong(dateAddCol) else 0L
+                                    val size = if (sizeCol >= 0) c.getLong(sizeCol) else 0L
+                                    val dateMod = if (dateModCol >= 0) c.getLong(dateModCol) else 0L
+                                    val dateAdd = if (dateAddCol >= 0) c.getLong(dateAddCol) else 0L
                                     val dateSec = when {
                                         dateMod > 0L -> dateMod
                                         dateAdd > 0L -> dateAdd
                                         else -> System.currentTimeMillis() / 1000L
                                     }
-                                    val width = if (wCol >= 0) cursor.getInt(wCol).let { if (it > 0) it else 1080 } else 1000
-                                    val height = if (hCol >= 0) cursor.getInt(hCol).let { if (it > 0) it else 1440 } else 1000
+                                    val width = if (wCol >= 0) c.getInt(wCol).let { if (it > 0) it else 1080 } else 1000
+                                    val height = if (hCol >= 0) c.getInt(hCol).let { if (it > 0) it else 1440 } else 1000
                                     val bucket = if (bucketCol >= 0) {
-                                        cursor.getString(bucketCol)?.takeIf { it.isNotBlank() }
+                                        c.getString(bucketCol)?.takeIf { it.isNotBlank() }
                                     } else {
                                         null
                                     } ?: if (kind == "audio") "Audio" else "Phone Gallery"
-                                    val durationMs = if (durCol >= 0) cursor.getLong(durCol) else 0L
+                                    val durationMs = if (durCol >= 0) c.getLong(durCol) else 0L
                                     val defaultExt = when (kind) {
                                         "video" -> "mp4"
                                         "audio" -> "mp3"
@@ -624,9 +691,11 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 if (hasMediaReadPermission()) {
-                    queryMediaStore("image")
-                    queryMediaStore("video")
-                    queryMediaStore("audio")
+                    queryMediaStore("image", min(safeLimit, 350))
+                    queryMediaStore("video", min(safeLimit, 150))
+                }
+                if (hasAudioReadPermission()) {
+                    queryMediaStore("audio", 50)
                 }
 
                 val sorted = items.sortedByDescending { it.first }.take(safeLimit)

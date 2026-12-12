@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ChevronRight, Folder, FolderPlus, LayoutGrid, List, Play, Trash2 } from "lucide-react";
 import { GalleryFolder, MediaItem, ViewLayoutMode } from "../types/gallery";
 import { MediaThumb } from "./MediaThumb";
+import { isAndroidNativeApp } from "../lib/androidBridge";
 
 interface FoldersViewProps {
   folders: GalleryFolder[];
@@ -42,7 +43,9 @@ export const FoldersView: React.FC<FoldersViewProps> = ({
             Folders
           </h1>
           <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400 md:text-sm">
-            Organize photos and videos into offline albums for fast browsing and slideshows.
+            {isAndroidNativeApp()
+              ? "Device albums and custom folders."
+              : "Organize photos and videos into offline albums for fast browsing and slideshows."}
           </p>
         </div>
 

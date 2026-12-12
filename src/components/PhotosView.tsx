@@ -33,6 +33,7 @@ import {
 } from "../types/gallery";
 import { MediaThumb } from "./MediaThumb";
 import { formatDuration } from "../lib/mediaFileSupport";
+import { isAndroidNativeApp } from "../lib/androidBridge";
 
 interface PhotosViewProps {
   media: MediaItem[];
@@ -203,7 +204,9 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
               {activeFolderLabel}
             </h1>
             <p className="mt-0.5 font-mono-tabular text-xs text-zinc-500 dark:text-zinc-400">
-              {visibleItems.length} items · Offline Library
+              {isAndroidNativeApp()
+                ? `${visibleItems.length} items`
+                : `${visibleItems.length} items · Offline Library`}
             </p>
           </div>
 
@@ -672,7 +675,9 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
             No matching media files
           </p>
           <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-            Adjust active filters or import photos, videos, audio, or RAW files from your device.
+            {isAndroidNativeApp()
+              ? "No matching photos or videos found for the current filters."
+              : "Adjust active filters or import photos, videos, audio, or RAW files from your device."}
           </p>
         </div>
       ) : viewMode === "list" ? (

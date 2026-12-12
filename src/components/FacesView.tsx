@@ -571,7 +571,9 @@ export const FacesView: React.FC<FacesViewProps> = ({
                     No matching photos found
                   </p>
                   <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                    Import a portrait photo into your gallery or clear the search query.
+                    {isAndroidNativeApp()
+                      ? "No photos matched your search."
+                      : "Import a portrait photo into your gallery or clear the search query."}
                   </p>
                 </div>
               ) : (

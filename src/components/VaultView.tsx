@@ -144,7 +144,7 @@ export const VaultView: React.FC<VaultViewProps> = ({
               ? setupStep === "enter"
                 ? "Create a 4–6 digit PIN stored via local SHA-256 digest."
                 : "Confirm your new Vault PIN."
-              : `${vaultedItems.length} hidden items protected offline.`}
+              : `${vaultedItems.length} hidden items in Private Vault.`}
           </p>
 
           {/* PIN Dots */}

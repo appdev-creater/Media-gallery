@@ -20,6 +20,8 @@ interface KromaAndroidBridgeInterface {
   getPlatformInfo?: () => string;
   setCanNavigateBack?: (canGoBack: boolean) => void;
   hasMediaPermission?: () => boolean;
+  getMediaAccessInfo?: () => string;
+  openAppSettings?: () => void;
   requestMediaPermission?: () => void;
   listDeviceMediaAsync?: (requestId: string, limit: number) => void;
   saveFileBase64?: (base64Data: string, fileName: string, mimeType: string) => string;
@@ -52,6 +54,45 @@ export function hasAndroidMediaPermission(): boolean {
     return Boolean(window.KromaAndroidBridge?.hasMediaPermission?.());
   } catch {
     return false;
+  }
+}
+
+export interface AndroidMediaAccessInfo {
+  hasFullVisual: boolean;
+  hasLimitedVisual: boolean;
+  hasAudio: boolean;
+  hasAnyVisual: boolean;
+}
+
+export function getAndroidMediaAccessInfo(): AndroidMediaAccessInfo {
+  try {
+    const raw = window.KromaAndroidBridge?.getMediaAccessInfo?.();
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<AndroidMediaAccessInfo>;
+      return {
+        hasFullVisual: Boolean(parsed.hasFullVisual),
+        hasLimitedVisual: Boolean(parsed.hasLimitedVisual),
+        hasAudio: Boolean(parsed.hasAudio),
+        hasAnyVisual: Boolean(parsed.hasAnyVisual),
+      };
+    }
+  } catch {
+    // Fallback below
+  }
+  const hasAny = hasAndroidMediaPermission();
+  return {
+    hasFullVisual: hasAny,
+    hasLimitedVisual: false,
+    hasAudio: false,
+    hasAnyVisual: hasAny,
+  };
+}
+
+export function openAndroidAppSettings(): void {
+  try {
+    window.KromaAndroidBridge?.openAppSettings?.();
+  } catch {
+    // Ignore outside Android WebView
   }
 }
 

@@ -12,9 +12,11 @@ import {
   Sun,
 } from "lucide-react";
 import {
+  AndroidMediaAccessInfo,
   fetchAndroidDeviceMedia,
-  hasAndroidMediaPermission,
+  getAndroidMediaAccessInfo,
   isAndroidNativeApp,
+  openAndroidAppSettings,
   requestAndroidMediaPermission,
   setAndroidCanNavigateBack,
 } from "./lib/androidBridge";
@@ -112,8 +114,8 @@ export default function App() {
   } | null>(null);
   const [githubAuth, setGithubAuth] = useState<GitHubAuthState | null>(null);
   const isAndroidApp = isAndroidNativeApp();
-  const [devicePermissionGranted, setDevicePermissionGranted] = useState<boolean>(() =>
-    hasAndroidMediaPermission()
+  const [mediaAccessInfo, setMediaAccessInfo] = useState<AndroidMediaAccessInfo>(() =>
+    getAndroidMediaAccessInfo()
   );
   const mediaRef = useRef<MediaItem[]>([]);
   const foldersRef = useRef<GalleryFolder[]>([]);
@@ -233,14 +235,17 @@ export default function App() {
         setProfiles(data.profiles);
         setAngles(data.angles);
         if (isAndroidNativeApp()) {
-          if (hasAndroidMediaPermission()) {
-            setDevicePermissionGranted(true);
+          const access = getAndroidMediaAccessInfo();
+          setMediaAccessInfo(access);
+          if (access.hasAnyVisual || access.hasAudio) {
             await syncAndroidGallery(data.media, data.folders);
-          } else if (!autoPromptedRef.current) {
+          }
+          if (!access.hasFullVisual && !access.hasLimitedVisual && !autoPromptedRef.current) {
             autoPromptedRef.current = true;
-            const granted = await requestAndroidMediaPermission();
-            setDevicePermissionGranted(granted);
-            if (granted) {
+            await requestAndroidMediaPermission();
+            const nextAccess = getAndroidMediaAccessInfo();
+            setMediaAccessInfo(nextAccess);
+            if (nextAccess.hasAnyVisual || nextAccess.hasAudio) {
               await syncAndroidGallery(data.media, data.folders);
             }
           }
@@ -250,7 +255,7 @@ export default function App() {
         console.error("Failed to initialize offline store:", err);
         setBannerMessage({
           type: "error",
-          text: "Could not access IndexedDB offline storage.",
+          text: "Could not access gallery storage.",
         });
       })
       .finally(() => setLoading(false));
@@ -259,9 +264,9 @@ export default function App() {
   useEffect(() => {
     if (!isAndroidNativeApp()) return;
     window.__onKromaAppResumed = () => {
-      const granted = hasAndroidMediaPermission();
-      setDevicePermissionGranted(granted);
-      if (granted) {
+      const nextAccess = getAndroidMediaAccessInfo();
+      setMediaAccessInfo(nextAccess);
+      if (nextAccess.hasAnyVisual || nextAccess.hasAudio) {
         syncAndroidGallery(mediaRef.current, foldersRef.current);
       }
     };
@@ -788,26 +793,30 @@ export default function App() {
     <div
       className="relative flex min-h-screen flex-col bg-[#F7F7F5] text-[#111317] dark:bg-[#000000] dark:text-[#F3F4F6]"
       onDragEnter={(e) => {
+        if (isAndroidApp) return;
         e.preventDefault();
         dragDepthRef.current += 1;
         setDragActive(true);
       }}
       onDragOver={(e) => {
+        if (isAndroidApp) return;
         e.preventDefault();
       }}
       onDragLeave={(e) => {
+        if (isAndroidApp) return;
         e.preventDefault();
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
         if (dragDepthRef.current === 0) setDragActive(false);
       }}
       onDrop={(e) => {
+        if (isAndroidApp) return;
         e.preventDefault();
         dragDepthRef.current = 0;
         setDragActive(false);
         handleImportFiles(e.dataTransfer.files);
       }}
     >
-      {dragActive && (
+      {!isAndroidApp && dragActive && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm">
           <div className="rounded-3xl border-2 border-dashed border-[#3B82F6] bg-[#0B0C10]/95 px-8 py-6 text-center text-white shadow-2xl">
             <p className="text-base font-semibold">Drop Any Media Files to Import</p>
@@ -818,18 +827,20 @@ export default function App() {
         </div>
       )}
 
-      {/* Hidden File Input Accepting All Media Formats */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        accept="*/*"
-        className="hidden"
-        onChange={(e) => {
-          handleImportFiles(e.target.files);
-          e.target.value = "";
-        }}
-      />
+      {/* Hidden File Input Accepting All Media Formats (Web only) */}
+      {!isAndroidApp && (
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          accept="*/*"
+          className="hidden"
+          onChange={(e) => {
+            handleImportFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+      )}
 
       {/* Strict 3-Zone Top Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-black/10 bg-[#F7F7F5]/92 pt-[env(safe-area-inset-top)] backdrop-blur-md dark:border-white/10 dark:bg-[#000000]/92">
@@ -870,16 +881,27 @@ export default function App() {
             })}
           </nav>
 
-          {/* Zone 3: Single Primary CTA */}
+          {/* Zone 3: Single Primary CTA (Web) or Theme Toggle (Android Native) */}
           <div className="shrink-0">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="flex h-10 items-center gap-2 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Import Media</span>
-            </button>
+            {isAndroidApp ? (
+              <button
+                type="button"
+                aria-label={darkMode ? "Switch to light theme" : "Switch to dark theme"}
+                onClick={() => setDarkMode((prev) => !prev)}
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-black/10 bg-black/[0.04] text-zinc-700 transition-colors hover:bg-black/[0.08] dark:border-white/10 dark:bg-white/[0.06] dark:text-zinc-200 dark:hover:bg-white/[0.1]"
+              >
+                {darkMode ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex h-10 items-center gap-2 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-4 w-4" />
+                <span>Import Media</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
@@ -904,46 +926,64 @@ export default function App() {
         {loading ? (
           <div className="flex flex-col items-center justify-center py-28 text-zinc-400">
             <Loader2 className="h-7 w-7 animate-spin text-[#2563EB]" />
-            <p className="mt-3 text-xs font-medium">Loading offline gallery store...</p>
+            <p className="mt-3 text-xs font-medium">Loading gallery...</p>
           </div>
         ) : (
           <>
             {activeTab === "photos" && (
               <>
-                {isAndroidApp && !devicePermissionGranted && (
+                {isAndroidApp && !mediaAccessInfo.hasFullVisual && (
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-black/10 bg-white px-4 py-3 dark:border-white/10 dark:bg-[#111216]">
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#2563EB]/15 text-[#2563EB] dark:text-[#60A5FA]">
                         <Smartphone className="h-5 w-5" />
                       </div>
                       <div className="min-w-0">
-                        <p className="truncate text-xs font-semibold text-zinc-900 dark:text-white">
-                          Allow Gallery Access
+                        <p className="text-xs font-semibold text-zinc-900 dark:text-white">
+                          {mediaAccessInfo.hasLimitedVisual
+                            ? "Limited Photo Access"
+                            : "Photos & Videos Access Needed"}
                         </p>
-                        <p className="truncate text-[11px] text-zinc-500 dark:text-zinc-400">
-                          Grant photo and video permission to display your phone albums directly
+                        <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          {mediaAccessInfo.hasLimitedVisual
+                            ? "Allow all photos and videos to show every phone album."
+                            : "Allow access to view your device photos and videos."}
                         </p>
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const granted = await requestAndroidMediaPermission();
-                        setDevicePermissionGranted(granted);
-                        if (granted) {
-                          await syncAndroidGallery(media, folders);
-                        } else {
-                          showToast(
-                            "error",
-                            "Media permission is required to view photos & videos on this phone."
-                          );
-                        }
-                      }}
-                      className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
-                    >
-                      <span>Allow Access</span>
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await requestAndroidMediaPermission();
+                          const nextAccess = getAndroidMediaAccessInfo();
+                          setMediaAccessInfo(nextAccess);
+                          if (nextAccess.hasAnyVisual || nextAccess.hasAudio) {
+                            await syncAndroidGallery(media, folders);
+                          } else {
+                            showToast(
+                              "error",
+                              "Allow Photos and Videos access in Permissions to load your gallery."
+                            );
+                          }
+                        }}
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#2563EB] px-4 text-xs font-semibold text-white transition-colors hover:bg-[#1D4ED8] whitespace-nowrap"
+                      >
+                        <span>
+                          {mediaAccessInfo.hasLimitedVisual
+                            ? "Allow Full Access"
+                            : "Allow Photos & Videos"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openAndroidAppSettings()}
+                        className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-black/10 bg-black/[0.04] px-3.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-black/[0.08] dark:border-white/10 dark:bg-white/[0.06] dark:text-zinc-200 whitespace-nowrap"
+                      >
+                        <span>App Settings</span>
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1108,7 +1148,9 @@ export default function App() {
       <footer className="hidden md:block border-t border-black/10 py-5 dark:border-white/10">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-6 text-xs text-zinc-500 dark:text-zinc-400">
           <span>
-            Kroma Vault · Offline IndexedDB Storage · 65% Hardness Face Cutout Studio
+            {isAndroidApp
+              ? "Kroma Vault · Device Gallery & Face Studio"
+              : "Kroma Vault · Offline IndexedDB Storage · 65% Hardness Face Cutout Studio"}
           </span>
           <div className="flex items-center gap-4">
             <PWAInstallButton compact />
