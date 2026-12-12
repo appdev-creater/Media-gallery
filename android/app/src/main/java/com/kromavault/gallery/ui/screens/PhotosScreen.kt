@@ -1,0 +1,1346 @@
+package com.kromavault.gallery.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.kromavault.gallery.data.GalleryFilterState
+import com.kromavault.gallery.data.GalleryFolder
+import com.kromavault.gallery.data.GridDensity
+import com.kromavault.gallery.data.MediaItem
+import com.kromavault.gallery.data.MediaPermissionStatus
+import com.kromavault.gallery.data.MediaTypeTab
+import com.kromavault.gallery.data.OrientationFilter
+import com.kromavault.gallery.data.SortOrder
+import com.kromavault.gallery.data.ViewLayoutMode
+import com.kromavault.gallery.ui.components.MediaThumbnailView
+import com.kromavault.gallery.ui.components.SectionGroupCard
+import com.kromavault.gallery.ui.components.SelectedDetailsBottomSheet
+import com.kromavault.gallery.ui.components.SheetMenuRow
+import com.kromavault.gallery.ui.components.formatBytes
+import com.kromavault.gallery.ui.components.formatDateShort
+import com.kromavault.gallery.ui.components.formatMonthBucket
+import com.kromavault.gallery.ui.theme.SapphireBlue
+import com.kromavault.gallery.ui.theme.SapphireLight
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+private enum class PhotosMenuPage {
+    ROOT,
+    COLUMNS,
+    SORT,
+    ORIENTATION,
+    ALBUM
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+fun PhotosScreen(
+    items: List<MediaItem>,
+    folders: List<GalleryFolder>,
+    filter: GalleryFilterState,
+    gridDensity: GridDensity,
+    darkMode: Boolean,
+    permissionStatus: MediaPermissionStatus,
+    isLoadingMedia: Boolean,
+    onRequestPermissions: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onUpdateFilter: ((GalleryFilterState) -> GalleryFilterState) -> Unit,
+    onCycleGridDensity: () -> GridDensity,
+    onSetGridDensity: (GridDensity) -> Unit,
+    onToggleDarkMode: () -> Unit,
+    onOpenViewer: (MediaItem) -> Unit,
+    onLaunchSlideshow: (List<MediaItem>) -> Unit,
+    onOpenReelStudio: (List<MediaItem>?) -> Unit,
+    onToggleFavorite: (List<String>) -> Unit,
+    onMoveToFolder: (List<String>, String) -> Unit,
+    onVaultItems: (List<String>) -> Unit,
+    onShareItems: (List<MediaItem>) -> Unit,
+    onSaveDownloads: (List<MediaItem>) -> Unit,
+    onSaveZip: (List<MediaItem>) -> Unit,
+    onDeleteItems: (List<MediaItem>) -> Unit,
+    onNotify: (String) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+
+    var viewMode by remember { mutableStateOf(ViewLayoutMode.GRID) }
+    var showSearch by remember { mutableStateOf(false) }
+    var selectionMode by remember { mutableStateOf(false) }
+    val selectedIds = remember { mutableStateListOf<String>() }
+
+    var showOptionsSheet by remember { mutableStateOf(false) }
+    var menuPage by remember { mutableStateOf(PhotosMenuPage.ROOT) }
+    var showSelectionMoreSheet by remember { mutableStateOf(false) }
+    var showMoveSheet by remember { mutableStateOf(false) }
+    var showSelectedDetailsSheet by remember { mutableStateOf(false) }
+
+    var densityBadgeText by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(densityBadgeText) {
+        if (densityBadgeText != null) {
+            delay(1100)
+            densityBadgeText = null
+        }
+    }
+
+    val selectedItems by remember(items, selectedIds.size) {
+        derivedStateOf {
+            val idSet = selectedIds.toHashSet()
+            items.filter { idSet.contains(it.id) }
+        }
+    }
+
+    val activeFolderName = remember(filter.folderId, folders) {
+        if (filter.folderId == "all") "All Media"
+        else folders.find { it.id == filter.folderId }?.name ?: "Album"
+    }
+
+    // Back stack support inside PhotosScreen
+    BackHandler(enabled = showSearch || selectionMode) {
+        when {
+            selectionMode -> {
+                selectionMode = false
+                selectedIds.clear()
+            }
+            showSearch -> {
+                showSearch = false
+                onUpdateFilter { it.copy(query = "") }
+            }
+        }
+    }
+
+    val gridState = rememberLazyGridState()
+    val listState = rememberLazyListState()
+
+    val toggleId: (String) -> Unit = { id ->
+        if (selectedIds.contains(id)) selectedIds.remove(id) else selectedIds.add(id)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Dynamic Top Header with Separate Grid, List, Slideshow, and Best Shots Buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (selectionMode) "${selectedIds.size} Selected" else activeFolderName,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (selectionMode) {
+                            "Drag across tiles to select more"
+                        } else {
+                            "${items.size} items${if (filter.folderId != "all") " · Filtered" else ""}"
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (selectionMode) {
+                    TextButton(
+                        onClick = {
+                            if (selectedIds.size == items.size) selectedIds.clear()
+                            else {
+                                selectedIds.clear()
+                                selectedIds.addAll(items.map { it.id })
+                            }
+                        }
+                    ) {
+                        Text(if (selectedIds.size == items.size) "None" else "All", fontSize = 13.sp)
+                    }
+                    Surface(
+                        color = SapphireBlue,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable {
+                                selectionMode = false
+                                selectedIds.clear()
+                            }
+                    ) {
+                        Text(
+                            text = "Done",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Dedicated GRID button (cycles 4-Col / 3-Col / Cards when tapped again)
+                        TopHeaderIconButton(
+                            icon = Icons.Rounded.GridView,
+                            contentDescription = "Grid view",
+                            active = viewMode == ViewLayoutMode.GRID,
+                            onClick = {
+                                if (viewMode != ViewLayoutMode.GRID) {
+                                    viewMode = ViewLayoutMode.GRID
+                                    densityBadgeText = "${gridDensity.label} Grid"
+                                } else {
+                                    val next = onCycleGridDensity()
+                                    densityBadgeText = "${next.label} Grid"
+                                }
+                            }
+                        )
+
+                        // Dedicated LIST button
+                        TopHeaderIconButton(
+                            icon = Icons.AutoMirrored.Rounded.ViewList,
+                            contentDescription = "List view",
+                            active = viewMode == ViewLayoutMode.LIST,
+                            onClick = {
+                                viewMode = ViewLayoutMode.LIST
+                            }
+                        )
+
+                        // Dedicated SLIDESHOW button
+                        TopHeaderIconButton(
+                            icon = Icons.Rounded.Slideshow,
+                            contentDescription = "Slideshow",
+                            active = false,
+                            onClick = {
+                                if (items.isNotEmpty()) onLaunchSlideshow(items)
+                                else onNotify("No media to play")
+                            }
+                        )
+
+                        // Dedicated BEST SHOTS REEL button
+                        TopHeaderIconButton(
+                            icon = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Best Shots Short Video",
+                            active = false,
+                            tint = SapphireLight,
+                            onClick = {
+                                onOpenReelStudio(null)
+                            }
+                        )
+
+                        // Search toggle
+                        TopHeaderIconButton(
+                            icon = Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            active = showSearch || filter.query.isNotEmpty(),
+                            onClick = { showSearch = !showSearch }
+                        )
+
+                        // Overflow dynamic menu
+                        TopHeaderIconButton(
+                            icon = Icons.Rounded.MoreVert,
+                            contentDescription = "Gallery options",
+                            active = filter.hasNonDefaultOptions,
+                            onClick = {
+                                menuPage = PhotosMenuPage.ROOT
+                                showOptionsSheet = true
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Expandable Search Bar
+            AnimatedVisibility(visible = showSearch || filter.query.isNotEmpty()) {
+                OutlinedTextField(
+                    value = filter.query,
+                    onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
+                    placeholder = { Text("Search photos, videos, albums...", fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        IconButton(onClick = {
+                            onUpdateFilter { it.copy(query = "") }
+                            showSearch = false
+                        }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close search", modifier = Modifier.size(18.dp))
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = 8.dp)
+                )
+            }
+
+            // Filter Strip
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(MediaTypeTab.entries) { tab ->
+                    val selected = filter.typeTab == tab
+                    Surface(
+                        shape = CircleShape,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onBackground
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable { onUpdateFilter { it.copy(typeTab = tab) } }
+                    ) {
+                        Text(
+                            text = tab.label,
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.background
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            // Permission Banner if missing
+            if (!permissionStatus.hasAnyVisual) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    SectionGroupCard(modifier = Modifier.padding(4.dp)) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PhotoLibrary,
+                                contentDescription = null,
+                                tint = SapphireLight,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = "Allow Photo & Video Access",
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Grant storage access so Kroma Vault can display your device photos, videos, albums, and create Best Shots reels offline.",
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Button(
+                                onClick = onRequestPermissions,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Allow Full Media Access")
+                            }
+                            TextButton(onClick = onOpenAppSettings) {
+                                Text("Open Android App Settings", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            } else if (isLoadingMedia && items.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = SapphireBlue)
+                }
+            } else if (items.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(32.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = "No matching media",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Adjust filters or tap Refresh in the menu.",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                // Main Grid / List Content
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    if (viewMode == ViewLayoutMode.LIST) {
+                        LazyColumn(
+                            state = listState,
+                            contentPadding = PaddingValues(
+                                start = 12.dp,
+                                end = 12.dp,
+                                top = 4.dp,
+                                bottom = if (selectionMode) 100.dp else 16.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            items(items, key = { it.id }) { item ->
+                                val isSel = selectedIds.contains(item.id)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (isSel) SapphireBlue.copy(alpha = 0.16f)
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .clickable {
+                                            if (selectionMode) toggleId(item.id) else onOpenViewer(item)
+                                        }
+                                        .padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    MediaThumbnailView(
+                                        item = item,
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "${item.bucketName} · ${item.fileExtension.uppercase()} · ${formatBytes(item.sizeBytes)}",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = formatDateShort(item.createdAtMs),
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (selectionMode) {
+                                        Icon(
+                                            imageVector = if (isSel) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                            contentDescription = null,
+                                            tint = if (isSel) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // 2-Finger Pinch Gesture + Long-Press Continuous Drag Multi-Select on Grid
+                        var pinchCooldownUntil by remember { mutableStateOf(0L) }
+                        var lastDragVisitedId by remember { mutableStateOf<String?>(null) }
+                        var dragSelectAddMode by remember { mutableStateOf(true) }
+
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(gridDensity.columns),
+                            contentPadding = PaddingValues(
+                                start = 6.dp,
+                                end = 6.dp,
+                                top = 4.dp,
+                                bottom = if (selectionMode) 104.dp else 16.dp
+                            ),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                // Non-consuming 2-finger pinch recognizer (preserves 1-finger scroll!)
+                                .pointerInput(gridDensity) {
+                                    awaitEachGesture {
+                                        awaitFirstDown(requireUnconsumed = false)
+                                        var zoomAccum = 1f
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val pressed = event.changes.count { it.pressed }
+                                            if (pressed == 0) break
+                                            if (pressed >= 2) {
+                                                val z = event.calculateZoom()
+                                                zoomAccum *= z
+                                                val now = System.currentTimeMillis()
+                                                if (now > pinchCooldownUntil) {
+                                                    if (zoomAccum > 1.22f) {
+                                                        val target = when (gridDensity) {
+                                                            GridDensity.COMPACT_4 -> GridDensity.STANDARD_3
+                                                            GridDensity.STANDARD_3 -> GridDensity.CARDS_2
+                                                            GridDensity.CARDS_2 -> GridDensity.CARDS_2
+                                                        }
+                                                        if (target != gridDensity) {
+                                                            onSetGridDensity(target)
+                                                            densityBadgeText = "${target.label} Grid"
+                                                        }
+                                                        pinchCooldownUntil = now + 320L
+                                                        zoomAccum = 1f
+                                                    } else if (zoomAccum < 0.80f) {
+                                                        val target = when (gridDensity) {
+                                                            GridDensity.CARDS_2 -> GridDensity.STANDARD_3
+                                                            GridDensity.STANDARD_3 -> GridDensity.COMPACT_4
+                                                            GridDensity.COMPACT_4 -> GridDensity.COMPACT_4
+                                                        }
+                                                        if (target != gridDensity) {
+                                                            onSetGridDensity(target)
+                                                            densityBadgeText = "${target.label} Grid"
+                                                        }
+                                                        pinchCooldownUntil = now + 320L
+                                                        zoomAccum = 1f
+                                                    }
+                                                }
+                                                event.changes.forEach { it.consume() }
+                                            }
+                                        }
+                                    }
+                                }
+                                // Long-press + continuous finger drag selection across grid tiles
+                                .pointerInput(items, selectionMode) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startOffset ->
+                                            val hit = findGridItemAt(gridState.layoutInfo.visibleItemsInfo, items, startOffset)
+                                            if (hit != null) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                val already = selectedIds.contains(hit.id)
+                                                dragSelectAddMode = !(selectionMode && already)
+                                                if (!selectionMode) selectionMode = true
+                                                lastDragVisitedId = hit.id
+                                                if (dragSelectAddMode) {
+                                                    if (!selectedIds.contains(hit.id)) selectedIds.add(hit.id)
+                                                } else {
+                                                    selectedIds.remove(hit.id)
+                                                }
+                                            }
+                                        },
+                                        onDrag = { change, _ ->
+                                            val hit = findGridItemAt(gridState.layoutInfo.visibleItemsInfo, items, change.position)
+                                            if (hit != null && hit.id != lastDragVisitedId) {
+                                                lastDragVisitedId = hit.id
+                                                if (dragSelectAddMode) {
+                                                    if (!selectedIds.contains(hit.id)) selectedIds.add(hit.id)
+                                                } else {
+                                                    selectedIds.remove(hit.id)
+                                                }
+                                            }
+                                        },
+                                        onDragEnd = { lastDragVisitedId = null },
+                                        onDragCancel = { lastDragVisitedId = null }
+                                    )
+                                }
+                        ) {
+                            items(items, key = { it.id }) { item ->
+                                val isSel = selectedIds.contains(item.id)
+                                Box(
+                                    modifier = Modifier
+                                        .aspectRatio(if (gridDensity == GridDensity.CARDS_2) 0.85f else 1f)
+                                        .clip(RoundedCornerShape(if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp))
+                                        .then(
+                                            if (isSel) {
+                                                Modifier.border(
+                                                    width = 2.5.dp,
+                                                    color = SapphireLight,
+                                                    shape = RoundedCornerShape(if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp)
+                                                )
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                        .clickable {
+                                            if (selectionMode) toggleId(item.id) else onOpenViewer(item)
+                                        }
+                                ) {
+                                    MediaThumbnailView(
+                                        item = item,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (selectionMode) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(5.dp)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isSel) SapphireBlue else Color.Black.copy(alpha = 0.5f)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isSel) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Right-Edge Fast-Scroll Date Scrubber (>= 12 items)
+                        if (items.size >= 12) {
+                            FastDateScrubber(
+                                items = items,
+                                firstVisibleIndex = gridState.firstVisibleItemIndex,
+                                isScrolling = gridState.isScrollInProgress,
+                                onScrubToIndex = { targetIdx ->
+                                    scope.launch {
+                                        gridState.scrollToItem(targetIdx)
+                                    }
+                                },
+                                modifier = Modifier.align(Alignment.CenterEnd)
+                            )
+                        }
+                    }
+
+                    // Pinch / Density Floating Toast Pill
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = densityBadgeText != null,
+                        enter = fadeIn(),
+                        exit = fadeOut(),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 12.dp)
+                    ) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.82f),
+                            shape = CircleShape
+                        ) {
+                            Text(
+                                text = densityBadgeText ?: "",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dynamic Bottom Action Bar in Selection Mode
+        AnimatedVisibility(
+            visible = selectionMode,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 8.dp,
+                shadowElevation = 12.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    SelectionDockButton(
+                        icon = Icons.Rounded.Slideshow,
+                        label = "Slideshow",
+                        enabled = selectedItems.isNotEmpty(),
+                        onClick = { onLaunchSlideshow(selectedItems) }
+                    )
+                    SelectionDockButton(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = "Short Video",
+                        enabled = selectedItems.isNotEmpty(),
+                        tint = SapphireLight,
+                        onClick = { onOpenReelStudio(selectedItems) }
+                    )
+                    SelectionDockButton(
+                        icon = Icons.Rounded.Info,
+                        label = "Details",
+                        enabled = selectedItems.isNotEmpty(),
+                        onClick = { showSelectedDetailsSheet = true }
+                    )
+                    SelectionDockButton(
+                        icon = Icons.Rounded.Share,
+                        label = "Share",
+                        enabled = selectedItems.isNotEmpty(),
+                        onClick = { onShareItems(selectedItems) }
+                    )
+                    SelectionDockButton(
+                        icon = Icons.Rounded.MoreVert,
+                        label = "More",
+                        enabled = true,
+                        onClick = { showSelectionMoreSheet = true }
+                    )
+                }
+            }
+        }
+    }
+
+    // Dynamic Overflow Menu Sheet (Swipe-down + Sliding Drill-down Submenus)
+    if (showOptionsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        BackHandler(enabled = menuPage != PhotosMenuPage.ROOT) {
+            menuPage = PhotosMenuPage.ROOT
+        }
+        ModalBottomSheet(
+            onDismissRequest = {
+                showOptionsSheet = false
+                menuPage = PhotosMenuPage.ROOT
+            },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            AnimatedContent(
+                targetState = menuPage,
+                transitionSpec = {
+                    val forward = targetState != PhotosMenuPage.ROOT
+                    (slideInHorizontally { if (forward) it / 2 else -it / 2 } + fadeIn()) togetherWith
+                        (slideOutHorizontally { if (forward) -it / 2 else it / 2 } + fadeOut())
+                },
+                label = "PhotosMenuTransition"
+            ) { page ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    when (page) {
+                        PhotosMenuPage.ROOT -> {
+                            SectionGroupCard {
+                                SheetMenuRow(
+                                    icon = Icons.Rounded.SelectAll,
+                                    label = "Select Multiple",
+                                    onClick = {
+                                        showOptionsSheet = false
+                                        selectionMode = true
+                                    }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                SheetMenuRow(
+                                    icon = Icons.Rounded.GridView,
+                                    label = "Grid Columns",
+                                    valueText = gridDensity.label,
+                                    onClick = { menuPage = PhotosMenuPage.COLUMNS }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                SheetMenuRow(
+                                    icon = Icons.Rounded.Sort,
+                                    label = "Sort Order",
+                                    valueText = filter.sortOrder.label,
+                                    onClick = { menuPage = PhotosMenuPage.SORT }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                SheetMenuRow(
+                                    icon = Icons.Rounded.FilterList,
+                                    label = "Orientation",
+                                    valueText = filter.orientation.label,
+                                    onClick = { menuPage = PhotosMenuPage.ORIENTATION }
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                SheetMenuRow(
+                                    icon = Icons.Rounded.Folder,
+                                    label = "Album / Folder",
+                                    valueText = activeFolderName,
+                                    onClick = { menuPage = PhotosMenuPage.ALBUM }
+                                )
+                            }
+
+                            SectionGroupCard {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onToggleDarkMode() }
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                                        contentDescription = null,
+                                        tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(14.dp))
+                                    Text(
+                                        text = "Dark Theme",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(checked = darkMode, onCheckedChange = { onToggleDarkMode() })
+                                }
+                            }
+                        }
+
+                        PhotosMenuPage.COLUMNS -> {
+                            SubMenuHeader("Grid Columns") { menuPage = PhotosMenuPage.ROOT }
+                            SectionGroupCard {
+                                GridDensity.entries.forEachIndexed { idx, opt ->
+                                    if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                    SheetMenuRow(
+                                        icon = Icons.Rounded.GridView,
+                                        label = "${opt.label} (${opt.columns} columns)",
+                                        showChevron = false,
+                                        valueText = if (gridDensity == opt) "Active" else null,
+                                        iconTint = if (gridDensity == opt) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        onClick = {
+                                            viewMode = ViewLayoutMode.GRID
+                                            onSetGridDensity(opt)
+                                            showOptionsSheet = false
+                                            menuPage = PhotosMenuPage.ROOT
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        PhotosMenuPage.SORT -> {
+                            SubMenuHeader("Sort By") { menuPage = PhotosMenuPage.ROOT }
+                            SectionGroupCard {
+                                SortOrder.entries.forEachIndexed { idx, opt ->
+                                    if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                    SheetMenuRow(
+                                        icon = Icons.Rounded.Sort,
+                                        label = opt.label,
+                                        showChevron = false,
+                                        valueText = if (filter.sortOrder == opt) "Active" else null,
+                                        iconTint = if (filter.sortOrder == opt) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        onClick = {
+                                            onUpdateFilter { it.copy(sortOrder = opt) }
+                                            showOptionsSheet = false
+                                            menuPage = PhotosMenuPage.ROOT
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        PhotosMenuPage.ORIENTATION -> {
+                            SubMenuHeader("Orientation Filter") { menuPage = PhotosMenuPage.ROOT }
+                            SectionGroupCard {
+                                OrientationFilter.entries.forEachIndexed { idx, opt ->
+                                    if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                    SheetMenuRow(
+                                        icon = Icons.Rounded.FilterList,
+                                        label = opt.label,
+                                        showChevron = false,
+                                        valueText = if (filter.orientation == opt) "Active" else null,
+                                        iconTint = if (filter.orientation == opt) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        onClick = {
+                                            onUpdateFilter { it.copy(orientation = opt) }
+                                            showOptionsSheet = false
+                                            menuPage = PhotosMenuPage.ROOT
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        PhotosMenuPage.ALBUM -> {
+                            SubMenuHeader("Album / Folder") { menuPage = PhotosMenuPage.ROOT }
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 320.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                item {
+                                    SheetMenuRow(
+                                        icon = Icons.Rounded.PhotoLibrary,
+                                        label = "All Albums",
+                                        showChevron = false,
+                                        valueText = if (filter.folderId == "all") "Active" else null,
+                                        onClick = {
+                                            onUpdateFilter { it.copy(folderId = "all") }
+                                            showOptionsSheet = false
+                                            menuPage = PhotosMenuPage.ROOT
+                                        }
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                }
+                                items(folders, key = { it.id }) { folder ->
+                                    SheetMenuRow(
+                                        icon = Icons.Rounded.Folder,
+                                        label = folder.name,
+                                        showChevron = false,
+                                        valueText = if (filter.folderId == folder.id) "Active" else null,
+                                        onClick = {
+                                            onUpdateFilter { it.copy(folderId = folder.id) }
+                                            showOptionsSheet = false
+                                            menuPage = PhotosMenuPage.ROOT
+                                        }
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Selection "More Actions" Bottom Sheet
+    if (showSelectionMoreSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSelectionMoreSheet = false },
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SectionGroupCard {
+                    SheetMenuRow(
+                        icon = Icons.Rounded.Favorite,
+                        label = "Toggle Favorite (${selectedItems.size})",
+                        iconTint = Color(0xFFF43F5E),
+                        onClick = {
+                            onToggleFavorite(selectedIds.toList())
+                            showSelectionMoreSheet = false
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    SheetMenuRow(
+                        icon = Icons.Rounded.DriveFileMove,
+                        label = "Move to Folder",
+                        onClick = {
+                            showSelectionMoreSheet = false
+                            showMoveSheet = true
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    SheetMenuRow(
+                        icon = Icons.Rounded.Lock,
+                        label = "Move to Private Vault",
+                        iconTint = SapphireLight,
+                        onClick = {
+                            onVaultItems(selectedIds.toList())
+                            showSelectionMoreSheet = false
+                            selectionMode = false
+                            selectedIds.clear()
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    SheetMenuRow(
+                        icon = Icons.Rounded.Download,
+                        label = "Save Copies to Downloads",
+                        onClick = {
+                            onSaveDownloads(selectedItems)
+                            showSelectionMoreSheet = false
+                        }
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    SheetMenuRow(
+                        icon = Icons.Rounded.Archive,
+                        label = "Export as ZIP",
+                        onClick = {
+                            onSaveZip(selectedItems)
+                            showSelectionMoreSheet = false
+                        }
+                    )
+                }
+
+                SectionGroupCard {
+                    SheetMenuRow(
+                        icon = Icons.Rounded.Delete,
+                        label = "Delete Selected",
+                        iconTint = MaterialTheme.colorScheme.error,
+                        labelColor = MaterialTheme.colorScheme.error,
+                        onClick = {
+                            onDeleteItems(selectedItems)
+                            showSelectionMoreSheet = false
+                            selectionMode = false
+                            selectedIds.clear()
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    // Move to Folder Sheet
+    if (showMoveSheet) {
+        val customFolders = folders.filter { !it.isDeviceBucket }
+        ModalBottomSheet(
+            onDismissRequest = { showMoveSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 18.dp)
+            ) {
+                Text("Move ${selectedItems.size} item(s) to Folder", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                SectionGroupCard {
+                    SheetMenuRow(
+                        icon = Icons.Rounded.PhotoLibrary,
+                        label = "Main Library (Unassign Custom Folder)",
+                        showChevron = false,
+                        onClick = {
+                            onMoveToFolder(selectedIds.toList(), "all")
+                            showMoveSheet = false
+                            selectionMode = false
+                            selectedIds.clear()
+                        }
+                    )
+                    customFolders.forEach { folder ->
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                        SheetMenuRow(
+                            icon = Icons.Rounded.Folder,
+                            label = folder.name,
+                            showChevron = false,
+                            onClick = {
+                                onMoveToFolder(selectedIds.toList(), folder.id)
+                                showMoveSheet = false
+                                selectionMode = false
+                                selectedIds.clear()
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Dynamic Upgraded "Selected Files" Sheet (matches screenshot + adds instant Slideshow & Short Video!)
+    if (showSelectedDetailsSheet) {
+        SelectedDetailsBottomSheet(
+            items = selectedItems,
+            onDismiss = { showSelectedDetailsSheet = false },
+            onLaunchSlideshow = { onLaunchSlideshow(selectedItems) },
+            onCreateShortVideo = { onOpenReelStudio(selectedItems) },
+            onSaveZip = { onSaveZip(selectedItems) },
+            onShare = { onShareItems(selectedItems) },
+            onNotify = onNotify
+        )
+    }
+}
+
+@Composable
+private fun TopHeaderIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    active: Boolean,
+    tint: Color? = null,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (active) SapphireBlue.copy(alpha = 0.18f) else Color.Transparent,
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint ?: if (active) SapphireLight else MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionDockButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    tint: Color? = null,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = (tint ?: MaterialTheme.colorScheme.onSurface).copy(alpha = if (enabled) 1f else 0.35f),
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.9f else 0.35f)
+        )
+    }
+}
+
+@Composable
+private fun SubMenuHeader(title: String, onBack: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Menu", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.weight(1f))
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.width(58.dp))
+    }
+}
+
+@Composable
+private fun FastDateScrubber(
+    items: List<MediaItem>,
+    firstVisibleIndex: Int,
+    isScrolling: Boolean,
+    onScrubToIndex: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var trackHeightPx by remember { mutableFloatStateOf(1f) }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrubPercent by remember { mutableFloatStateOf(0f) }
+
+    val activePercent = if (scrubbing) {
+        scrubPercent
+    } else {
+        (firstVisibleIndex.toFloat() / (items.size - 1).coerceAtLeast(1)).coerceIn(0f, 1f)
+    }
+
+    val bubbleIndex = ((activePercent * (items.size - 1)).roundToInt()).coerceIn(0, items.lastIndex)
+    val bubbleLabel = remember(bubbleIndex, items) {
+        items.getOrNull(bubbleIndex)?.let { formatMonthBucket(it.createdAtMs) } ?: ""
+    }
+
+    val visible = scrubbing || isScrolling
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .width(34.dp)
+            .padding(vertical = 24.dp)
+            .onSizeChanged { trackHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+            .pointerInput(items.size) {
+                detectVerticalDragGestures(
+                    onDragStart = { offset ->
+                        scrubbing = true
+                        val pct = (offset.y / trackHeightPx).coerceIn(0f, 1f)
+                        scrubPercent = pct
+                        onScrubToIndex((pct * (items.size - 1)).roundToInt().coerceIn(0, items.lastIndex))
+                    },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        val pct = (change.position.y / trackHeightPx).coerceIn(0f, 1f)
+                        scrubPercent = pct
+                        onScrubToIndex((pct * (items.size - 1)).roundToInt().coerceIn(0, items.lastIndex))
+                    },
+                    onDragEnd = { scrubbing = false },
+                    onDragCancel = { scrubbing = false }
+                )
+            }
+    ) {
+        if (visible) {
+            val thumbY = (activePercent * (trackHeightPx - 84f)).roundToInt().coerceAtLeast(0)
+            Surface(
+                color = SapphireBlue,
+                shape = RoundedCornerShape(14.dp),
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset { IntOffset(-4, thumbY) }
+                    .width(8.dp)
+                    .height(42.dp)
+            ) {}
+
+            if (scrubbing && bubbleLabel.isNotEmpty()) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(14.dp),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset { IntOffset(-44, thumbY) }
+                ) {
+                    Text(
+                        text = bubbleLabel,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun findGridItemAt(
+    visibleItems: List<androidx.compose.foundation.lazy.grid.LazyGridItemInfo>,
+    items: List<MediaItem>,
+    offset: Offset
+): MediaItem? {
+    val hit = visibleItems.firstOrNull { info ->
+        val left = info.offset.x.toFloat()
+        val top = info.offset.y.toFloat()
+        val right = left + info.size.width
+        val bottom = top + info.size.height
+        offset.x in left..right && offset.y in top..bottom
+    } ?: return null
+    return items.getOrNull(hit.index)
+}
