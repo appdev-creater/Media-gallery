@@ -113,6 +113,9 @@ fun KromaAppRoot(vm: KromaViewModel) {
     val isLoadingMedia by vm.isLoadingMedia.collectAsState()
     val isScanningFaces by vm.isScanningFaces.collectAsState()
     val faceScanProgress by vm.faceScanProgress.collectAsState()
+    val unscannedFacePhotoCount by vm.unscannedFacePhotoCount.collectAsState()
+    val faceIdentifyCandidates by vm.faceIdentifyCandidates.collectAsState()
+    val clusterMergeSuggestions by vm.clusterMergeSuggestions.collectAsState()
     val vaultUnlocked by vm.vaultUnlocked.collectAsState()
     val toastMsg by vm.toastMessage.collectAsState()
 
@@ -226,6 +229,9 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             isLoadingMedia = isLoadingMedia,
                             isScanningFaces = isScanningFaces,
                             faceScanProgress = faceScanProgress,
+                            unscannedFacePhotoCount = unscannedFacePhotoCount,
+                            faceIdentifyCandidates = faceIdentifyCandidates,
+                            clusterMergeSuggestions = clusterMergeSuggestions,
                             onRequestPermissions = {
                                 permissionLauncher.launch(DeviceMediaScanner.requiredVisualPermissions())
                             },
@@ -240,10 +246,13 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             onCycleGridDensity = { vm.cycleGridDensity() },
                             onSetGridDensity = { vm.setGridDensity(it) },
                             onToggleDarkMode = { vm.toggleDarkMode() },
-                            onScanGalleryFaces = { vm.scanGalleryFaces() },
+                            onScanGalleryFaces = { scanAll -> vm.scanGalleryFaces(silent = !scanAll, scanAll = scanAll) },
                             onPromoteClusterToProfile = { cid, name ->
                                 vm.promoteClusterToProfile(cid, name)
                             },
+                            onConfirmFaceMatch = { tid, mid -> vm.confirmFaceMatch(tid, mid) },
+                            onRejectFaceMatch = { tid, mid -> vm.rejectFaceMatch(tid, mid) },
+                            onMergeFaceClusters = { src, dst -> vm.mergeFaceClusters(src, dst) },
                             onOpenPersonEveryAngle = { pid ->
                                 pendingTargetProfileId = pid
                                 scope.launch { pagerState.animateScrollToPage(MainTab.FACES.ordinal) }

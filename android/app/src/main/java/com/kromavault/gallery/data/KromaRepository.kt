@@ -19,7 +19,10 @@ data class PersistedStoreState(
     val facesMap: Map<String, List<DetectedFaceData>> = emptyMap(),
     val customFolders: List<GalleryFolder> = emptyList(),
     val faceProfiles: List<FaceProfile> = emptyList(),
-    val faceAngles: List<FaceAngleRecord> = emptyList()
+    val faceAngles: List<FaceAngleRecord> = emptyList(),
+    val mergedClusterTargets: Map<String, String> = emptyMap(),
+    val confirmedFaceMediaMap: Map<String, Set<String>> = emptyMap(),
+    val rejectedFaceMediaMap: Map<String, Set<String>> = emptyMap()
 )
 
 class KromaRepository(private val context: Context) {
@@ -150,6 +153,24 @@ class KromaRepository(private val context: Context) {
                 }
             }
 
+            val mergedClusterTargets = mutableMapOf<String, String>()
+            root.optJSONObject("mergedClusterTargets")?.let { obj ->
+                obj.keys().forEach { k ->
+                    val v = obj.optString(k)
+                    if (v.isNotBlank()) mergedClusterTargets[k] = v
+                }
+            }
+
+            val confirmedFaceMediaMap = mutableMapOf<String, Set<String>>()
+            root.optJSONObject("confirmedFaceMediaMap")?.let { obj ->
+                obj.keys().forEach { k -> confirmedFaceMediaMap[k] = obj.optJSONArray(k).toStringSet() }
+            }
+
+            val rejectedFaceMediaMap = mutableMapOf<String, Set<String>>()
+            root.optJSONObject("rejectedFaceMediaMap")?.let { obj ->
+                obj.keys().forEach { k -> rejectedFaceMediaMap[k] = obj.optJSONArray(k).toStringSet() }
+            }
+
             PersistedStoreState(
                 darkMode = root.optBoolean("darkMode", true),
                 gridDensity = runCatching {
@@ -165,7 +186,10 @@ class KromaRepository(private val context: Context) {
                 facesMap = facesMap,
                 customFolders = folders,
                 faceProfiles = profiles,
-                faceAngles = angles
+                faceAngles = angles,
+                mergedClusterTargets = mergedClusterTargets,
+                confirmedFaceMediaMap = confirmedFaceMediaMap,
+                rejectedFaceMediaMap = rejectedFaceMediaMap
             )
         } catch (_: Exception) {
             PersistedStoreState()
@@ -271,6 +295,16 @@ class KromaRepository(private val context: Context) {
                     })
                 }
             })
+
+            put("mergedClusterTargets", JSONObject(state.mergedClusterTargets))
+
+            val confirmedObj = JSONObject()
+            state.confirmedFaceMediaMap.forEach { (k, v) -> confirmedObj.put(k, JSONArray(v.toList())) }
+            put("confirmedFaceMediaMap", confirmedObj)
+
+            val rejectedObj = JSONObject()
+            state.rejectedFaceMediaMap.forEach { (k, v) -> rejectedObj.put(k, JSONArray(v.toList())) }
+            put("rejectedFaceMediaMap", rejectedObj)
         }
         storeFile.writeText(root.toString())
     }

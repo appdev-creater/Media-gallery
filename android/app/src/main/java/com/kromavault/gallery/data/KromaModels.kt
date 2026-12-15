@@ -209,6 +209,24 @@ data class AutoFaceBubble(
 )
 
 @Immutable
+data class FaceIdentifyCandidate(
+    val mediaItem: MediaItem,
+    val face: DetectedFaceData,
+    val faceThumbPath: String?,
+    val targetClusterId: String,
+    val targetLabel: String,
+    val targetThumbPath: String?,
+    val similarity: Float
+)
+
+@Immutable
+data class FaceClusterMergeSuggestion(
+    val primary: AutoFaceBubble,
+    val secondary: AutoFaceBubble,
+    val similarity: Float
+)
+
+@Immutable
 data class ReelClip(
     val id: String,
     val media: MediaItem,
