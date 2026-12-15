@@ -34,7 +34,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -80,6 +83,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage
+
+    private val _bestShotHighlights = MutableStateFlow<List<MediaItem>>(emptyList())
+    val bestShotHighlights: StateFlow<List<MediaItem>> = _bestShotHighlights
 
     val allMedia: StateFlow<List<MediaItem>> = combine(_rawMedia, _store) { raw, st ->
         raw.map { item ->
@@ -209,6 +215,28 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshPermissionsAndMedia()
+        viewModelScope.launch {
+            allMedia
+                .map { items ->
+                    items.filter {
+                        !it.isVaulted && (it.kind == MediaKind.PHOTO || it.kind == MediaKind.VIDEO)
+                    }.take(80)
+                }
+                .distinctUntilChangedBy { list ->
+                    list.map { Triple(it.id, it.isFavorite, it.detectedFaces.size) }
+                }
+                .collectLatest { pool ->
+                    if (pool.size < 2) {
+                        _bestShotHighlights.value = pool
+                    } else {
+                        val ctx = getApplication<Application>()
+                        val picked = withContext(Dispatchers.IO) {
+                            DeviceMediaScanner.pickBestShots(ctx, pool, targetCount = 8)
+                        }
+                        _bestShotHighlights.value = picked
+                    }
+                }
+        }
     }
 
     fun showToast(msg: String) {

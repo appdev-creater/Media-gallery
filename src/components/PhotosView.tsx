@@ -10,6 +10,7 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  EyeOff,
   Film,
   FolderInput,
   FolderOpen,
@@ -27,6 +28,7 @@ import {
   Search,
   Share2,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Sun,
   Trash2,
@@ -119,6 +121,8 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
   const [showMobileMoveSheet, setShowMobileMoveSheet] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [showHighlights, setShowHighlights] = useState(true);
+  const [reelPreviewIdx, setReelPreviewIdx] = useState(0);
   const [batchFolderId, setBatchFolderId] = useState<string>(
     folders[0]?.id ?? "folder_portraits"
   );
@@ -212,6 +216,51 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
     }
     return groups;
   }, [filter.sortBy, visibleItems]);
+
+  const bestShotHighlights = useMemo(() => {
+    const pool = media.filter(
+      (m) => !m.isVaulted && (m.type === "photo" || m.type === "video")
+    );
+    if (pool.length <= 2) return pool;
+    const newest = Math.max(...pool.map((m) => m.createdAt));
+    const scored = pool.slice(0, 80).map((m) => {
+      let s = 0;
+      if (m.isFavorite) s += 45;
+      if (m.detectedFaces && m.detectedFaces.length > 0) {
+        s += 28 + Math.min(12, m.detectedFaces.length * 4);
+      }
+      if (m.type === "video" && (m.durationSec ?? 0) >= 2 && (m.durationSec ?? 0) <= 25) s += 16;
+      if (m.type === "photo") s += 10;
+      const mp = (m.width * m.height) / 1_000_000;
+      s += Math.min(14, mp * 2.5);
+      const daysOld = Math.max(0, (newest - m.createdAt) / (1000 * 60 * 60 * 24));
+      s += Math.max(0, 18 - daysOld * 0.4);
+      return { item: m, score: s };
+    });
+    return scored
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 8)
+      .map((x) => x.item)
+      .sort((a, b) => a.createdAt - b.createdAt);
+  }, [media]);
+
+  const showHighlightsStrip =
+    showHighlights &&
+    bestShotHighlights.length >= 2 &&
+    !selectionMode &&
+    !showMobileSearch &&
+    filter.query.trim() === "" &&
+    filter.folderId === "all" &&
+    !filter.facesOnly &&
+    filter.type !== "audio";
+
+  useEffect(() => {
+    if (!showHighlightsStrip || bestShotHighlights.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setReelPreviewIdx((i) => (i + 1) % bestShotHighlights.length);
+    }, 2600);
+    return () => window.clearInterval(timer);
+  }, [showHighlightsStrip, bestShotHighlights.length]);
 
   const selectedItems = useMemo(
     () => visibleItems.filter((item) => selectedIds.includes(item.id)),
@@ -1703,7 +1752,87 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
               : "Adjust active filters or import photos, videos, audio, or RAW files from your device."}
           </p>
         </div>
-      ) : viewMode === "list" ? (
+      ) : (
+        <>
+          {showHighlightsStrip && (
+            <section className="space-y-2 pb-1">
+              <div className="flex items-center justify-between px-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-zinc-900 dark:text-white">
+                  <Sparkles className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
+                  <span>Highlights</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowHighlights(false)}
+                  className="flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-zinc-500 hover:bg-black/5 dark:text-zinc-400 dark:hover:bg-white/10"
+                >
+                  <EyeOff className="h-3 w-3" />
+                  <span>Hide</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 sm:max-w-xl">
+                {/* Card 1: Best Shots First */}
+                <button
+                  type="button"
+                  onClick={() => onStartSlideshow([...bestShotHighlights].reverse())}
+                  className="group relative h-32 overflow-hidden rounded-2xl bg-zinc-900 text-left focus:outline-none"
+                >
+                  <MediaThumb
+                    item={
+                      bestShotHighlights.find((x) => x.isFavorite) ??
+                      bestShotHighlights[bestShotHighlights.length - 1]
+                    }
+                    hoverZoom
+                  />
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/30 via-transparent to-black/85" />
+                  <span className="absolute left-2.5 top-2.5 flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+                    <Sparkles className="h-2.5 w-2.5 text-[#93C5FD]" />
+                    BEST SHOTS
+                  </span>
+                  <div className="absolute inset-x-0 bottom-0 p-2.5 text-white">
+                    <div className="truncate text-xs font-bold">
+                      Top {bestShotHighlights.length} Picks
+                    </div>
+                    <div className="text-[10px] text-white/75">Tap to view</div>
+                  </div>
+                </button>
+
+                {/* Card 2: Auto-Prepared Short Video Preview */}
+                <button
+                  type="button"
+                  onClick={() => onStartSlideshow(bestShotHighlights)}
+                  className="group relative h-32 overflow-hidden rounded-2xl bg-zinc-900 text-left focus:outline-none"
+                >
+                  <div className="h-full w-full transition-transform duration-[2400ms] ease-linear group-hover:scale-105">
+                    <MediaThumb
+                      item={
+                        bestShotHighlights[
+                          reelPreviewIdx % bestShotHighlights.length
+                        ]
+                      }
+                    />
+                  </div>
+                  <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/30 via-transparent to-black/85" />
+                  <span className="absolute left-2.5 top-2.5 flex items-center gap-1 rounded-full bg-[#2563EB]/90 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-sm">
+                    <Film className="h-2.5 w-2.5" />
+                    SHORT VIDEO
+                  </span>
+                  <span className="absolute right-2.5 top-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
+                    <Play className="h-3 w-3 fill-current" />
+                  </span>
+                  <div className="absolute inset-x-0 bottom-0 p-2.5 text-white">
+                    <div className="truncate text-xs font-bold">Auto Memory Reel</div>
+                    <div className="text-[10px] text-white/75">
+                      ~{Math.max(4, Math.round(bestShotHighlights.length * 2.5))}s · Ready
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </section>
+          )}
+
+          {viewMode === "list" ? (
         /* Clean Native List View grouped by date */
         <div
           onTouchStart={handleContainerTouchStart}
@@ -1946,6 +2075,8 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
             </section>
           ))}
         </div>
+      )}
+        </>
       )}
 
       {/* Pinch-to-Resize Grid Toast Badge */}

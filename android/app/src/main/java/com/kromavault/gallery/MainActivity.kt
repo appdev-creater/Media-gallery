@@ -104,6 +104,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
     val store by vm.store.collectAsState()
     val allMedia by vm.allMedia.collectAsState()
     val autoFaceBubbles by vm.autoFaceBubbles.collectAsState()
+    val bestShotHighlights by vm.bestShotHighlights.collectAsState()
     val visibleGalleryMedia by vm.visibleGalleryMedia.collectAsState()
     val vaultedMedia by vm.vaultedMedia.collectAsState()
     val folders by vm.folders.collectAsState()
@@ -217,6 +218,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             items = visibleGalleryMedia,
                             folders = folders,
                             autoFaceBubbles = autoFaceBubbles,
+                            bestShotHighlights = bestShotHighlights,
                             filter = filter,
                             gridDensity = store.gridDensity,
                             darkMode = store.darkMode,

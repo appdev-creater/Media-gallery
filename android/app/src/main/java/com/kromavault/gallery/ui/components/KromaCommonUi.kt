@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -86,6 +87,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.decode.GifDecoder
+import coil.decode.ImageDecoderDecoder
 import coil.decode.VideoFrameDecoder
 import coil.request.ImageRequest
 import com.kromavault.gallery.data.AutoFaceBubble
@@ -110,6 +113,11 @@ object KromaImageLoader {
             instance ?: ImageLoader.Builder(context.applicationContext)
                 .components {
                     add(VideoFrameDecoder.Factory())
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        add(ImageDecoderDecoder.Factory())
+                    } else {
+                        add(GifDecoder.Factory())
+                    }
                 }
                 .crossfade(true)
                 .build()
@@ -184,10 +192,12 @@ fun MediaThumbnailView(
                 }
             }
         } else {
-            val request = remember(item.uriString) {
+            val isAnimExt = item.kind == MediaKind.PHOTO &&
+                item.fileExtension.lowercase() in setOf("gif", "webp", "apng")
+            val request = remember(item.uriString, isAnimExt) {
                 ImageRequest.Builder(context)
                     .data(Uri.parse(item.uriString))
-                    .size(480)
+                    .size(if (isAnimExt) 360 else 480)
                     .build()
             }
             AsyncImage(
@@ -201,7 +211,25 @@ fun MediaThumbnailView(
         }
 
         if (showBadges) {
-            if (item.kind == MediaKind.VIDEO || item.kind == MediaKind.AUDIO) {
+            val isAnimBadge = item.kind == MediaKind.PHOTO &&
+                item.fileExtension.lowercase() in setOf("gif", "apng")
+            if (isAnimBadge) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.68f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(5.dp)
+                ) {
+                    Text(
+                        text = item.fileExtension.uppercase(),
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            } else if (item.kind == MediaKind.VIDEO || item.kind == MediaKind.AUDIO) {
                 Surface(
                     color = Color.Black.copy(alpha = 0.68f),
                     shape = RoundedCornerShape(6.dp),

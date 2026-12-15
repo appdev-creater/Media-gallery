@@ -1197,6 +1197,20 @@ fun PhotosScreen(
                 }
             )
 
+            if (!showHighlightsStrip && bestShotHighlights.size >= 2) {
+                PopoverActionRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "Show Highlights",
+                    valueText = "Best Shots",
+                    iconTint = SapphireLight,
+                    onClick = {
+                        showHighlightsStrip = true
+                        showOptionsPopover = false
+                        expandedSection = PhotosPopoverSection.NONE
+                    }
+                )
+            }
+
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
 
             // Inline Sort Accordion

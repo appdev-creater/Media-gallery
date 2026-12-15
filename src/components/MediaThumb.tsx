@@ -96,6 +96,32 @@ export const MediaThumb: React.FC<MediaThumbProps> = ({
     );
   }
 
+  const isAnimBadge =
+    item.type === "photo" &&
+    (item.fileExtension?.toLowerCase() === "gif" ||
+      item.fileExtension?.toLowerCase() === "apng");
+
+  if (showDurationBadge && isAnimBadge) {
+    return (
+      <div className={`relative overflow-hidden bg-zinc-950 ${className}`}>
+        <img
+          src={item.thumbnailSrc || item.src}
+          alt={item.title}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          style={{ filter: buildCssFilterString(item.edits) }}
+          className={`h-full w-full object-cover ${
+            hoverZoom ? "transition-transform duration-300 group-hover:scale-105" : ""
+          }`}
+        />
+        <span className="absolute bottom-1.5 right-1.5 rounded bg-black/75 px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-white backdrop-blur-sm">
+          {extLabel}
+        </span>
+      </div>
+    );
+  }
+
   return (
     <img
       src={item.thumbnailSrc || item.src}
