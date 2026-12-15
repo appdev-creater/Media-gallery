@@ -1,11 +1,16 @@
 package com.kromavault.gallery.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +40,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -65,6 +71,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -75,6 +82,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -97,16 +105,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -158,6 +170,7 @@ fun PhotosScreen(
     items: List<MediaItem>,
     folders: List<GalleryFolder>,
     autoFaceBubbles: List<AutoFaceBubble>,
+    bestShotHighlights: List<MediaItem>,
     filter: GalleryFilterState,
     gridDensity: GridDensity,
     darkMode: Boolean,
@@ -203,6 +216,7 @@ fun PhotosScreen(
     var showSelectedDetailsSheet by remember { mutableStateOf(false) }
     var namingBubble by remember { mutableStateOf<AutoFaceBubble?>(null) }
     var bubbleNameDraft by remember { mutableStateOf("") }
+    var showHighlightsStrip by rememberSaveable { mutableStateOf(true) }
 
     LaunchedEffect(showSearch) {
         if (showSearch && permissionStatus.hasAnyVisual && !isScanningFaces) {
@@ -745,6 +759,16 @@ fun PhotosScreen(
                 }
             } else {
                 // Main Grid / List Content
+                val showHighlightsHeader = showHighlightsStrip &&
+                    bestShotHighlights.size >= 2 &&
+                    !selectionMode &&
+                    !showSearch &&
+                    filter.query.isEmpty() &&
+                    filter.folderId == "all" &&
+                    filter.selectedFaceProfileId == null &&
+                    !filter.onlySinglePerson &&
+                    filter.typeTab != MediaTypeTab.AUDIO
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -762,6 +786,18 @@ fun PhotosScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
+                            if (showHighlightsHeader) {
+                                item(key = "__highlights_strip__") {
+                                    HighlightsMemoryStrip(
+                                        highlights = bestShotHighlights,
+                                        animatePreview = listState.firstVisibleItemIndex == 0 && !listState.isScrollInProgress,
+                                        onOpenBestShots = { onLaunchSlideshow(bestShotHighlights.reversed()) },
+                                        onOpenAutoShortVideo = { onOpenReelStudio(bestShotHighlights) },
+                                        onHide = { showHighlightsStrip = false },
+                                        modifier = Modifier.padding(bottom = 6.dp)
+                                    )
+                                }
+                            }
                             items(items, key = { it.id }) { item ->
                                 val isSel = selectedIds.contains(item.id)
                                 Row(
@@ -914,6 +950,21 @@ fun PhotosScreen(
                                     )
                                 }
                         ) {
+                            if (showHighlightsHeader) {
+                                item(
+                                    key = "__highlights_strip__",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
+                                    HighlightsMemoryStrip(
+                                        highlights = bestShotHighlights,
+                                        animatePreview = gridState.firstVisibleItemIndex == 0 && !gridState.isScrollInProgress,
+                                        onOpenBestShots = { onLaunchSlideshow(bestShotHighlights.reversed()) },
+                                        onOpenAutoShortVideo = { onOpenReelStudio(bestShotHighlights) },
+                                        onHide = { showHighlightsStrip = false },
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                             items(items, key = { it.id }) { item ->
                                 val isSel = selectedIds.contains(item.id)
                                 Box(
@@ -967,13 +1018,14 @@ fun PhotosScreen(
 
                         // Right-Edge Fast-Scroll Date Scrubber (>= 12 items)
                         if (items.size >= 12) {
+                            val headerOffset = if (showHighlightsHeader) 1 else 0
                             FastDateScrubber(
                                 items = items,
-                                firstVisibleIndex = gridState.firstVisibleItemIndex,
+                                firstVisibleIndex = (gridState.firstVisibleItemIndex - headerOffset).coerceAtLeast(0),
                                 isScrolling = gridState.isScrollInProgress,
                                 onScrubToIndex = { targetIdx ->
                                     scope.launch {
-                                        gridState.scrollToItem(targetIdx)
+                                        gridState.scrollToItem((targetIdx + headerOffset).coerceAtLeast(0))
                                     }
                                 },
                                 modifier = Modifier.align(Alignment.CenterEnd)
@@ -1679,6 +1731,271 @@ private fun FastDateScrubber(
     }
 }
 
+@Composable
+private fun HighlightsMemoryStrip(
+    highlights: List<MediaItem>,
+    animatePreview: Boolean,
+    onOpenBestShots: () -> Unit,
+    onOpenAutoShortVideo: () -> Unit,
+    onHide: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val leadShot = remember(highlights) {
+        highlights.lastOrNull { it.isFavorite } ?: highlights.last()
+    }
+    val reelPhotos = remember(highlights) {
+        highlights.filter { it.kind == MediaKind.PHOTO }.ifEmpty { highlights }
+    }
+    var previewIdx by remember(reelPhotos) { mutableIntStateOf(0) }
+    val zoomAnim = remember { Animatable(1f) }
+
+    LaunchedEffect(animatePreview, reelPhotos.size) {
+        if (!animatePreview || reelPhotos.isEmpty()) return@LaunchedEffect
+        while (true) {
+            zoomAnim.snapTo(1f)
+            zoomAnim.animateTo(
+                targetValue = 1.09f,
+                animationSpec = tween(durationMillis = 2600, easing = LinearEasing)
+            )
+            previewIdx = (previewIdx + 1) % reelPhotos.size
+        }
+    }
+
+    val estDurationSec = (highlights.size.coerceAtMost(8) * 2.5f).roundToInt().coerceAtLeast(4)
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = SapphireLight,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = "Highlights",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = CircleShape,
+                color = Color.Transparent,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onHide)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.VisibilityOff,
+                        contentDescription = "Hide highlights",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        text = "Hide",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Card 1: Best Shots (shown first)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(126.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenBestShots)
+            ) {
+                MediaThumbnailView(
+                    item = leadShot,
+                    showBadges = false,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Black.copy(alpha = 0.25f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.82f)
+                                )
+                            )
+                        )
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFF93C5FD),
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "BEST SHOTS",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "Top ${highlights.size} Picks",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Tap to view",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            // Card 2: Auto-Prepared Short Video (live Ken Burns preview, 0 MediaCodec load)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(126.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenAutoShortVideo)
+            ) {
+                val activeClip = reelPhotos.getOrElse(previewIdx % reelPhotos.size.coerceAtLeast(1)) { leadShot }
+                AnimatedContent(
+                    targetState = activeClip.id,
+                    transitionSpec = { fadeIn(tween(450)) togetherWith fadeOut(tween(450)) },
+                    label = "AutoShortVideoCardPreview"
+                ) { targetId ->
+                    val clipItem = reelPhotos.find { it.id == targetId } ?: activeClip
+                    MediaThumbnailView(
+                        item = clipItem,
+                        showBadges = false,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val s = zoomAnim.value
+                                scaleX = s
+                                scaleY = s
+                            }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.Black.copy(alpha = 0.25f),
+                                    Color.Transparent,
+                                    Color.Black.copy(alpha = 0.84f)
+                                )
+                            )
+                        )
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = SapphireBlue.copy(alpha = 0.90f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.MovieCreation,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(11.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "SHORT VIDEO",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                        .size(22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = "Auto Memory Reel",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "~${estDurationSec}s · Ready to save",
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+    }
+}
+
 private fun findGridItemAt(
     visibleItems: List<androidx.compose.foundation.lazy.grid.LazyGridItemInfo>,
     items: List<MediaItem>,
@@ -1691,5 +2008,7 @@ private fun findGridItemAt(
         val bottom = top + info.size.height
         offset.x in left..right && offset.y in top..bottom
     } ?: return null
-    return items.getOrNull(hit.index)
+    val hitKey = hit.key as? String ?: return null
+    if (hitKey == "__highlights_strip__") return null
+    return items.firstOrNull { it.id == hitKey }
 }
