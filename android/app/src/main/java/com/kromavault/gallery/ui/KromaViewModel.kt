@@ -116,24 +116,27 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         buildAutoFaceBubbles(items, st)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    val clusterMergeSuggestions: StateFlow<List<FaceClusterMergeSuggestion>> = combine(autoFaceBubbles) { arr ->
-        val bubbles = arr[0].filter { it.signature.size == FaceDetectorNative.SIGNATURE_DIM }
-        val pairs = mutableListOf<FaceClusterMergeSuggestion>()
-        for (i in bubbles.indices) {
-            for (j in (i + 1) until bubbles.size) {
-                val a = bubbles[i]
-                val b = bubbles[j]
-                val sim = FaceDetectorNative.faceSimilarity(a.signature, b.signature)
-                if (sim in 0.70f..0.88f) {
-                    pairs += FaceClusterMergeSuggestion(
-                        primary = a,
-                        secondary = b,
-                        similarity = sim
-                    )
-                }
+    val clusterMergeSuggestions: StateFlow<List<FaceClusterMergeSuggestion>> = combine(
+        autoFaceBubbles,
+        _filter
+    ) { bubbles, flt ->
+        val sigDim = FaceDetectorNative.SIGNATURE_DIM
+        val valid = bubbles.filter { it.signature.size == sigDim }
+        val sid = flt.selectedFaceProfileId ?: return@combine emptyList()
+        val selected = valid.find { it.clusterId == sid || it.linkedProfileId == sid } ?: return@combine emptyList()
+
+        valid
+            .filter { it.clusterId != selected.clusterId }
+            .map { other ->
+                FaceClusterMergeSuggestion(
+                    primary = selected,
+                    secondary = other,
+                    similarity = FaceDetectorNative.faceSimilarity(selected.signature, other.signature)
+                )
             }
-        }
-        pairs.sortedByDescending { it.similarity }.take(8)
+            .filter { it.similarity in 0.62f..0.88f }
+            .sortedByDescending { it.similarity }
+            .take(6)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val faceIdentifyCandidates: StateFlow<List<FaceIdentifyCandidate>> = combine(
@@ -142,13 +145,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         _store,
         _filter
     ) { items, bubbles, st, flt ->
+        val sid = flt.selectedFaceProfileId ?: return@combine emptyList()
         val sigDim = FaceDetectorNative.SIGNATURE_DIM
         val validBubbles = bubbles.filter { it.signature.size == sigDim }
-        if (validBubbles.isEmpty()) return@combine emptyList()
-
-        val selectedBubble = flt.selectedFaceProfileId?.let { sid ->
-            validBubbles.find { it.clusterId == sid || it.linkedProfileId == sid }
-        } ?: validBubbles.firstOrNull() ?: return@combine emptyList()
+        val selectedBubble = validBubbles.find { it.clusterId == sid || it.linkedProfileId == sid }
+            ?: return@combine emptyList()
 
         val targetId = selectedBubble.linkedProfileId ?: selectedBubble.clusterId
         val rejectedSet = st.rejectedFaceMediaMap[targetId].orEmpty() +
@@ -167,8 +168,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             for (face in item.detectedFaces) {
                 if (face.signature.size != sigDim) continue
                 val simToTarget = FaceDetectorNative.faceSimilarity(face.signature, selectedBubble.signature)
-                // Borderline or unconfirmed match (0.69..0.88) -> ask user "Is this [Person]?" like Google Photos
-                if (simToTarget in 0.69f..0.88f) {
+                // Uncertain zone (0.62..0.83) where AI cannot confidently confirm alone -> let user compare like Google Photos
+                if (simToTarget in 0.62f..0.83f) {
                     val thumb = File(thumbDir, "${item.id}_${face.id}.jpg")
                         .takeIf { it.exists() && it.length() > 100L }
                         ?.absolutePath
@@ -187,7 +188,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         candidates
             .sortedByDescending { it.similarity }
             .distinctBy { it.mediaItem.id }
-            .take(16)
+            .take(12)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val visibleGalleryMedia: StateFlow<List<MediaItem>> = combine(

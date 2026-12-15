@@ -46,8 +46,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Archive
@@ -513,7 +515,7 @@ fun PhotosScreen(
                                 modifier = Modifier.size(12.dp)
                             )
                             Text(
-                                text = "Processing ${faceScanProgress.first}/${faceScanProgress.second}",
+                                text = "Finding ${faceScanProgress.first}/${faceScanProgress.second}",
                                 fontSize = 11.sp,
                                 color = SapphireLight,
                                 modifier = Modifier.weight(1f)
@@ -525,71 +527,6 @@ fun PhotosScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f)
                             )
-                        }
-
-                        // Google Photos-style Identify & Process People Action
-                        val identifyCount = faceIdentifyCandidates.size + clusterMergeSuggestions.size
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { showIdentifyFacesSheet = true }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Group,
-                                    contentDescription = "Identify faces",
-                                    tint = SapphireLight,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = when {
-                                        unscannedFacePhotoCount > 0 -> "Process ($unscannedFacePhotoCount)"
-                                        identifyCount > 0 -> "Identify ($identifyCount)"
-                                        else -> "Identify"
-                                    },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // Only Person (Single-Person Image by Face) Filter Chip
-                        val soloActive = filter.onlySinglePerson
-                        Surface(
-                            shape = CircleShape,
-                            color = if (soloActive) SapphireBlue else MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable {
-                                    onUpdateFilter { it.copy(onlySinglePerson = !it.onlySinglePerson) }
-                                    if (!soloActive && !isScanningFaces) onScanGalleryFaces(false)
-                                }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Person,
-                                    contentDescription = null,
-                                    tint = if (soloActive) Color.White else SapphireLight,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Only Person",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (soloActive) Color.White else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
                         }
                     }
 
@@ -637,9 +574,14 @@ fun PhotosScreen(
                                     selected = active,
                                     onClick = {
                                         onUpdateFilter {
-                                            it.copy(
-                                                selectedFaceProfileId = if (active) null else bubble.clusterId
-                                            )
+                                            if (active) {
+                                                it.copy(
+                                                    selectedFaceProfileId = null,
+                                                    onlySinglePerson = false
+                                                )
+                                            } else {
+                                                it.copy(selectedFaceProfileId = bubble.clusterId)
+                                            }
                                         }
                                     }
                                 )
@@ -647,8 +589,10 @@ fun PhotosScreen(
                         }
                     }
 
-                    // Active Face Bubble Smart Actions (Name + Identify + Every-Angle Masks — NO remove X button)
+                    // Active Face Bubble Smart Actions (Only appears when a face bubble is selected — NO remove X button)
                     if (selectedBubble != null) {
+                        val compareCount = faceIdentifyCandidates.size + clusterMergeSuggestions.size
+                        val soloActive = filter.onlySinglePerson
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = SapphireBlue.copy(alpha = 0.12f),
@@ -656,84 +600,141 @@ fun PhotosScreen(
                                 .fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 4.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
-                                Text(
-                                    text = if (filter.onlySinglePerson) {
-                                        "${selectedBubble.label} · ${items.size} solo"
-                                    } else {
-                                        "${selectedBubble.label} · ${items.size} photo(s)"
-                                    },
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (selectedBubble.linkedProfileId == null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = if (soloActive) {
+                                            "${selectedBubble.label} · ${items.size} solo photo(s)"
+                                        } else {
+                                            "${selectedBubble.label} · ${items.size} photo(s)"
+                                        },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (selectedBubble.linkedProfileId == null) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.surface,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    bubbleNameDraft = ""
+                                                    namingBubble = selectedBubble
+                                                }
+                                        ) {
+                                            Text(
+                                                text = "Name",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    // Only Person (single-person photo of selected face)
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (soloActive) SapphireBlue else MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                onUpdateFilter { it.copy(onlySinglePerson = !it.onlySinglePerson) }
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Person,
+                                                contentDescription = null,
+                                                tint = if (soloActive) Color.White else SapphireLight,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "Only Person",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (soloActive) Color.White else MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+
+                                    // Compare (Google Photos-style uncertain face confirmation for selected person)
                                     Surface(
                                         shape = CircleShape,
                                         color = MaterialTheme.colorScheme.surface,
                                         modifier = Modifier
                                             .clip(CircleShape)
+                                            .clickable { showIdentifyFacesSheet = true }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Group,
+                                                contentDescription = "Compare faces",
+                                                tint = SapphireLight,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = if (compareCount > 0) "Compare ($compareCount)" else "Compare",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+
+                                    // Every-Angle Masks
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = SapphireBlue,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
                                             .clickable {
-                                                bubbleNameDraft = ""
-                                                namingBubble = selectedBubble
+                                                val pid = selectedBubble.linkedProfileId
+                                                    ?: onPromoteClusterToProfile(selectedBubble.clusterId, selectedBubble.label)
+                                                if (pid != null) onOpenPersonEveryAngle(pid)
                                             }
                                     ) {
-                                        Text(
-                                            text = "Name",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surface,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable { showIdentifyFacesSheet = true }
-                                ) {
-                                    Text(
-                                        text = "Same?",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                                    )
-                                }
-                                Surface(
-                                    shape = CircleShape,
-                                    color = SapphireBlue,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            val pid = selectedBubble.linkedProfileId
-                                                ?: onPromoteClusterToProfile(selectedBubble.clusterId, selectedBubble.label)
-                                            if (pid != null) onOpenPersonEveryAngle(pid)
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "Masks",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = Color.White
+                                            )
                                         }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            text = "Every-Angle Masks",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = Color.White
-                                        )
                                     }
                                 }
                             }
@@ -1615,34 +1616,38 @@ fun PhotosScreen(
         )
     }
 
+    LaunchedEffect(filter.selectedFaceProfileId) {
+        if (filter.selectedFaceProfileId == null && showIdentifyFacesSheet) {
+            showIdentifyFacesSheet = false
+        }
+    }
+
     if (showIdentifyFacesSheet) {
         val activeBubbleForIdentify = remember(autoFaceBubbles, filter.selectedFaceProfileId) {
-            val bid = filter.selectedFaceProfileId
-            if (bid != null) {
-                autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
-            } else {
-                autoFaceBubbles.firstOrNull()
-            }
+            val bid = filter.selectedFaceProfileId ?: return@remember null
+            autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
         }
-        FaceIdentifyProcessSheet(
-            autoFaceBubbles = autoFaceBubbles,
-            selectedBubble = activeBubbleForIdentify,
-            currentMatchedItems = if (filter.selectedFaceProfileId != null) items.take(12) else emptyList(),
-            candidates = faceIdentifyCandidates,
-            mergeSuggestions = clusterMergeSuggestions,
-            unscannedCount = unscannedFacePhotoCount,
-            isScanningFaces = isScanningFaces,
-            scanProgress = faceScanProgress,
-            onDismiss = { showIdentifyFacesSheet = false },
-            onScanAllFaces = { onScanGalleryFaces(true) },
-            onConfirmFaceMatch = onConfirmFaceMatch,
-            onRejectFaceMatch = onRejectFaceMatch,
-            onMergeClusters = onMergeFaceClusters,
-            onRenameBubble = { bubble ->
-                bubbleNameDraft = if (bubble.linkedProfileId != null) bubble.label else ""
-                namingBubble = bubble
-            }
-        )
+        if (activeBubbleForIdentify != null) {
+            FaceCompareSheet(
+                autoFaceBubbles = autoFaceBubbles,
+                selectedBubble = activeBubbleForIdentify,
+                currentMatchedItems = items.take(12),
+                candidates = faceIdentifyCandidates,
+                mergeSuggestions = clusterMergeSuggestions,
+                unscannedCount = unscannedFacePhotoCount,
+                isScanningFaces = isScanningFaces,
+                scanProgress = faceScanProgress,
+                onDismiss = { showIdentifyFacesSheet = false },
+                onScanAllFaces = { onScanGalleryFaces(true) },
+                onConfirmFaceMatch = onConfirmFaceMatch,
+                onRejectFaceMatch = onRejectFaceMatch,
+                onMergeClusters = onMergeFaceClusters,
+                onRenameBubble = { bubble ->
+                    bubbleNameDraft = if (bubble.linkedProfileId != null) bubble.label else ""
+                    namingBubble = bubble
+                }
+            )
+        }
     }
 
     namingBubble?.let { target ->
@@ -1678,9 +1683,9 @@ fun PhotosScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FaceIdentifyProcessSheet(
+private fun FaceCompareSheet(
     autoFaceBubbles: List<AutoFaceBubble>,
-    selectedBubble: AutoFaceBubble?,
+    selectedBubble: AutoFaceBubble,
     currentMatchedItems: List<MediaItem>,
     candidates: List<FaceIdentifyCandidate>,
     mergeSuggestions: List<FaceClusterMergeSuggestion>,
@@ -1695,187 +1700,209 @@ private fun FaceIdentifyProcessSheet(
     onRenameBubble: (AutoFaceBubble) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scrollState = rememberScrollState()
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
-            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                .navigationBarsPadding()
+                .heightIn(max = 580.dp)
+                .verticalScroll(scrollState)
+                .padding(horizontal = 18.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Rounded.Group,
-                        contentDescription = null,
-                        tint = SapphireLight,
-                        modifier = Modifier.size(22.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Identify & Process Faces",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Compare faces side-by-side or merge duplicate bubbles",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (selectedBubble != null) {
-                        TextButton(onClick = { onRenameBubble(selectedBubble) }) {
-                            Text("Name")
-                        }
-                    }
-                }
-            }
-
-            // 1. Process all unscanned photos for faces
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = if (isScanningFaces) {
-                                        "Processing Faces (${scanProgress.first}/${scanProgress.second})"
-                                    } else if (unscannedCount > 0) {
-                                        "$unscannedCount photo(s) pending face scan"
-                                    } else {
-                                        "All gallery photos are face-indexed"
-                                    },
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "On-device face indexing for accurate People search",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (!isScanningFaces && unscannedCount > 0) {
-                                Button(
-                                    onClick = onScanAllFaces,
-                                    shape = CircleShape,
-                                    colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
-                                    Text("Process All", fontSize = 12.sp, color = Color.White)
-                                }
-                            }
-                        }
-                        if (isScanningFaces && scanProgress.second > 0) {
-                            LinearProgressIndicator(
-                                progress = {
-                                    (scanProgress.first.toFloat() / scanProgress.second.toFloat()).coerceIn(0f, 1f)
-                                },
-                                color = SapphireBlue,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(CircleShape)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. Google Photos style: "Same person?" Face-to-Face comparison cards
-            if (candidates.isNotEmpty()) {
-                item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.Group,
+                    contentDescription = null,
+                    tint = SapphireLight,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Same Person? (${candidates.firstOrNull()?.targetLabel ?: "Person"})",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
+                        text = "Compare · ${selectedBubble.label}",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "Confirm uncertain faces the AI couldn't verify",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                items(candidates, key = { "${it.targetClusterId}_${it.mediaItem.id}_${it.face.id}" }) { cand ->
+                TextButton(onClick = { onRenameBubble(selectedBubble) }) {
+                    Text("Name")
+                }
+            }
+
+            // 1. Google Photos style side-by-side comparison for faces AI couldn't confirm
+            if (candidates.isNotEmpty()) {
+                Text(
+                    text = "Are these the same person?",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                candidates.forEach { cand ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            // Anchor face vs Candidate face side-by-side
                             Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                IdentifyFaceThumb(path = cand.targetThumbPath, label = cand.targetLabel)
-                                Text("=", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = SapphireLight)
-                                IdentifyFaceThumb(path = cand.faceThumbPath, label = "Match")
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IdentifyFaceThumb(path = cand.targetThumbPath, label = cand.targetLabel, sizeDp = 62)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = cand.targetLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = SapphireBlue.copy(alpha = 0.16f)
+                                    ) {
+                                        Text(
+                                            text = "${(cand.similarity * 100f).roundToInt()}%",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = SapphireLight,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "Uncertain",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IdentifyFaceThumb(path = cand.faceThumbPath, label = "Candidate", sizeDp = 62)
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = cand.face.angleCategory.substringBefore(" ("),
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Is this ${cand.targetLabel}?",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${(cand.similarity * 100f).roundToInt()}% match · ${cand.face.angleCategory}",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onRejectFaceMatch(cand.targetClusterId, cand.mediaItem.id) },
+                                    shape = CircleShape,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Different", fontSize = 12.sp)
+                                }
+                                Button(
+                                    onClick = { onConfirmFaceMatch(cand.targetClusterId, cand.mediaItem.id) },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("Same Person", fontSize = 12.sp, color = Color.White)
+                                }
                             }
+                        }
+                    }
+                }
+            } else {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No uncertain faces to compare for ${selectedBubble.label} right now.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+
+            // 2. Remove any wrong photo inside selected person's results
+            if (currentMatchedItems.isNotEmpty()) {
+                val targetKey = selectedBubble.linkedProfileId ?: selectedBubble.clusterId
+                Text(
+                    text = "Tap any wrong photo to remove from ${selectedBubble.label}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(68.dp)
+                ) {
+                    items(currentMatchedItems, key = { it.id }) { m ->
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onRejectFaceMatch(targetKey, m.id) }
+                        ) {
+                            MediaThumbnailView(
+                                item = m,
+                                showBadges = false,
+                                modifier = Modifier.fillMaxSize()
+                            )
                             Surface(
                                 shape = CircleShape,
-                                color = Color(0xFFEF4444).copy(alpha = 0.16f),
+                                color = Color.Black.copy(alpha = 0.65f),
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onRejectFaceMatch(cand.targetClusterId, cand.mediaItem.id) }
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(18.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         Icons.Rounded.Close,
                                         contentDescription = "Not this person",
-                                        tint = Color(0xFFEF4444),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xFF10B981).copy(alpha = 0.18f),
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .clickable { onConfirmFaceMatch(cand.targetClusterId, cand.mediaItem.id) }
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Rounded.Check,
-                                        contentDescription = "Confirm same person",
-                                        tint = Color(0xFF10B981),
-                                        modifier = Modifier.size(18.dp)
+                                        tint = Color.White,
+                                        modifier = Modifier.size(11.dp)
                                     )
                                 }
                             }
@@ -1884,64 +1911,14 @@ private fun FaceIdentifyProcessSheet(
                 }
             }
 
-            // 3. Remove any false match already inside current person's results
-            if (selectedBubble != null && currentMatchedItems.isNotEmpty()) {
-                val targetKey = selectedBubble.linkedProfileId ?: selectedBubble.clusterId
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Tap any wrong photo to remove from ${selectedBubble.label}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(currentMatchedItems, key = { it.id }) { m ->
-                                Box(
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { onRejectFaceMatch(targetKey, m.id) }
-                                ) {
-                                    MediaThumbnailView(
-                                        item = m,
-                                        showBadges = false,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color.Black.copy(alpha = 0.65f),
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(3.dp)
-                                            .size(18.dp)
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                Icons.Rounded.Close,
-                                                contentDescription = "Not this person",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(11.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 4. Merge duplicate bubbles of the same person
+            // 3. Merge similar face bubbles into selected person
             if (mergeSuggestions.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Possible Same Person Bubbles",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                items(mergeSuggestions, key = { "${it.primary.clusterId}_${it.secondary.clusterId}" }) { pair ->
+                Text(
+                    text = "Possible Same Person Bubbles",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                mergeSuggestions.forEach { pair ->
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1963,7 +1940,7 @@ private fun FaceIdentifyProcessSheet(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${(pair.similarity * 100f).roundToInt()}% similar · Merge together",
+                                    text = "${(pair.similarity * 100f).roundToInt()}% similar",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1981,56 +1958,104 @@ private fun FaceIdentifyProcessSheet(
                         }
                     }
                 }
-            } else if (selectedBubble != null && autoFaceBubbles.size > 1) {
-                // Quick manual merge row when user wants to combine another bubble into the selected person
+            } else if (autoFaceBubbles.size > 1) {
                 val otherBubbles = autoFaceBubbles.filter { it.clusterId != selectedBubble.clusterId }.take(8)
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Merge another face into ${selectedBubble.label}",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(otherBubbles, key = { it.clusterId }) { other ->
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .clickable {
-                                            onMergeClusters(other.clusterId, selectedBubble.clusterId)
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        IdentifyFaceThumb(path = other.thumbPath, label = other.label)
-                                        Text(
-                                            text = other.label,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                    }
+                Text(
+                    text = "Merge another face into ${selectedBubble.label}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(58.dp)
+                ) {
+                    items(otherBubbles, key = { it.clusterId }) { other ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onMergeClusters(other.clusterId, selectedBubble.clusterId)
                                 }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                IdentifyFaceThumb(path = other.thumbPath, label = other.label)
+                                Text(
+                                    text = other.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
                 }
             }
 
-            item { Spacer(Modifier.height(14.dp)) }
+            // 4. Optional full-gallery scan trigger for remaining unscanned photos
+            if (isScanningFaces || unscannedCount > 0) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (isScanningFaces) {
+                                    "Scanning gallery (${scanProgress.first}/${scanProgress.second})"
+                                } else {
+                                    "$unscannedCount unscanned photo(s) remaining"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (!isScanningFaces && unscannedCount > 0) {
+                                TextButton(onClick = onScanAllFaces) {
+                                    Text("Scan All", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                        if (isScanningFaces && scanProgress.second > 0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (scanProgress.first.toFloat() / scanProgress.second.toFloat()).coerceIn(0f, 1f)
+                                },
+                                color = SapphireBlue,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
         }
     }
 }
 
 @Composable
-private fun IdentifyFaceThumb(path: String?, label: String) {
+private fun IdentifyFaceThumb(path: String?, label: String, sizeDp: Int = 44) {
     Box(
         modifier = Modifier
-            .size(44.dp)
+            .size(sizeDp.dp)
             .clip(CircleShape)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .border(1.dp, SapphireLight.copy(alpha = 0.4f), CircleShape),
@@ -2048,7 +2073,7 @@ private fun IdentifyFaceThumb(path: String?, label: String) {
                 Icons.Rounded.Face,
                 contentDescription = label,
                 tint = SapphireLight,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size((sizeDp * 0.45f).dp)
             )
         }
     }

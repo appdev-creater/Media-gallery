@@ -59,8 +59,9 @@ object FaceDetectorNative {
         }
     }
 
-    suspend fun detectFacesInBitmap(bitmap: Bitmap): List<DetectedFaceData> =
-        suspendCancellableCoroutine { cont ->
+    suspend fun detectFacesInBitmap(bitmap: Bitmap): List<DetectedFaceData> {
+        if (bitmap.isRecycled || bitmap.width < 8 || bitmap.height < 8) return emptyList()
+        val rawFaces = suspendCancellableCoroutine<List<Face>> { cont ->
             val options = FaceDetectorOptions.Builder()
                 .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
                 .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
@@ -70,77 +71,71 @@ object FaceDetectorNative {
 
             val detector = FaceDetection.getClient(options)
             val image = InputImage.fromBitmap(bitmap, 0)
-            val imgW = bitmap.width.toFloat().coerceAtLeast(1f)
-            val imgH = bitmap.height.toFloat().coerceAtLeast(1f)
 
             detector.process(image)
                 .addOnSuccessListener { faces ->
-                    val parsed = faces.mapIndexed { idx, face ->
-                        val box = face.boundingBox
-                        val nx = ((box.left / imgW) * 1000f).roundToInt().coerceIn(0, 990)
-                        val ny = ((box.top / imgH) * 1000f).roundToInt().coerceIn(0, 990)
-                        val nw = ((box.width() / imgW) * 1000f).roundToInt().coerceIn(20, 1000 - nx)
-                        val nh = ((box.height() / imgH) * 1000f).roundToInt().coerceIn(20, 1000 - ny)
-
-                        val yawDeg = (-face.headEulerAngleY).roundToInt().coerceIn(-90, 90)
-                        val pitchDeg = face.headEulerAngleX.roundToInt().coerceIn(-45, 45)
-                        val rollDeg = face.headEulerAngleZ.roundToInt().coerceIn(-45, 45)
-
-                        val angleCategory = when {
-                            pitchDeg >= 18 -> "High Angle"
-                            pitchDeg <= -18 -> "Low Angle"
-                            yawDeg <= -48 -> "Profile Left"
-                            yawDeg < -14 -> "Three-Quarter Left"
-                            yawDeg >= 48 -> "Profile Right"
-                            yawDeg > 14 -> "Three-Quarter Right"
-                            else -> "Front"
-                        }
-
-                        val rawContour = face.getContour(FaceContour.FACE)?.points
-                        val faceMaskContour = mutableListOf<NormalizedPoint>()
-                        val headContour = mutableListOf<NormalizedPoint>()
-
-                        if (rawContour != null && rawContour.size >= 8) {
-                            val step = max(1, rawContour.size / 22)
-                            val cx = nx + nw / 2f
-                            val cy = ny + nh / 2f
-                            rawContour.filterIndexed { i, _ -> i % step == 0 }.forEach { pt ->
-                                val px = ((pt.x / imgW) * 1000f).roundToInt().coerceIn(2, 998)
-                                val py = ((pt.y / imgH) * 1000f).roundToInt().coerceIn(2, 998)
-                                faceMaskContour += NormalizedPoint(px, py)
-
-                                val dx = px - cx
-                                val dy = py - cy
-                                val hx = (cx + dx * 1.16f).roundToInt().coerceIn(2, 998)
-                                val hy = (cy + dy * if (dy < 0) 1.34f else 1.06f)
-                                    .roundToInt()
-                                    .coerceIn(2, 998)
-                                headContour += NormalizedPoint(hx, hy)
-                            }
-                        }
-
-                        val sig = computeFaceSignature(face, bitmap, box)
-
-                        DetectedFaceData(
-                            id = "face_${idx + 1}_${nx}_${ny}",
-                            angleCategory = formatAngleLabel(yawDeg, pitchDeg, rollDeg),
-                            yawDeg = yawDeg,
-                            pitchDeg = pitchDeg,
-                            rollDeg = rollDeg,
-                            boundingBox = NormalizedRect(nx, ny, nw, nh),
-                            faceMaskContour = faceMaskContour,
-                            headContour = headContour,
-                            signature = sig
-                        )
-                    }
                     detector.close()
-                    if (cont.isActive) cont.resume(parsed)
+                    if (cont.isActive) cont.resume(faces)
                 }
                 .addOnFailureListener {
                     detector.close()
                     if (cont.isActive) cont.resume(emptyList())
                 }
         }
+        if (rawFaces.isEmpty() || bitmap.isRecycled) return emptyList()
+
+        val imgW = bitmap.width.toFloat().coerceAtLeast(1f)
+        val imgH = bitmap.height.toFloat().coerceAtLeast(1f)
+
+        return rawFaces.mapIndexed { idx, face ->
+            val box = face.boundingBox
+            val nx = ((box.left / imgW) * 1000f).roundToInt().coerceIn(0, 990)
+            val ny = ((box.top / imgH) * 1000f).roundToInt().coerceIn(0, 990)
+            val nw = ((box.width() / imgW) * 1000f).roundToInt().coerceIn(20, 1000 - nx)
+            val nh = ((box.height() / imgH) * 1000f).roundToInt().coerceIn(20, 1000 - ny)
+
+            val yawDeg = (-face.headEulerAngleY).roundToInt().coerceIn(-90, 90)
+            val pitchDeg = face.headEulerAngleX.roundToInt().coerceIn(-45, 45)
+            val rollDeg = face.headEulerAngleZ.roundToInt().coerceIn(-45, 45)
+
+            val rawContour = face.getContour(FaceContour.FACE)?.points
+            val faceMaskContour = mutableListOf<NormalizedPoint>()
+            val headContour = mutableListOf<NormalizedPoint>()
+
+            if (rawContour != null && rawContour.size >= 8) {
+                val step = max(1, rawContour.size / 22)
+                val cx = nx + nw / 2f
+                val cy = ny + nh / 2f
+                rawContour.filterIndexed { i, _ -> i % step == 0 }.forEach { pt ->
+                    val px = ((pt.x / imgW) * 1000f).roundToInt().coerceIn(2, 998)
+                    val py = ((pt.y / imgH) * 1000f).roundToInt().coerceIn(2, 998)
+                    faceMaskContour += NormalizedPoint(px, py)
+
+                    val dx = px - cx
+                    val dy = py - cy
+                    val hx = (cx + dx * 1.16f).roundToInt().coerceIn(2, 998)
+                    val hy = (cy + dy * if (dy < 0) 1.34f else 1.06f)
+                        .roundToInt()
+                        .coerceIn(2, 998)
+                    headContour += NormalizedPoint(hx, hy)
+                }
+            }
+
+            val sig = runCatching { computeFaceSignature(face, bitmap, box) }.getOrDefault(emptyList())
+
+            DetectedFaceData(
+                id = "face_${idx + 1}_${nx}_${ny}",
+                angleCategory = formatAngleLabel(yawDeg, pitchDeg, rollDeg),
+                yawDeg = yawDeg,
+                pitchDeg = pitchDeg,
+                rollDeg = rollDeg,
+                boundingBox = NormalizedRect(nx, ny, nw, nh),
+                faceMaskContour = faceMaskContour,
+                headContour = headContour,
+                signature = sig
+            )
+        }
+    }
 
     fun cropAroundFace(
         source: Bitmap,
