@@ -43,11 +43,19 @@ object FaceNetEmbedder {
             loadAttempted = true
             return try {
                 val modelBuffer = loadModelBuffer(context.applicationContext)
-                val opts = Interpreter.Options().apply {
-                    setNumThreads(4)
-                    setUseXNNPACK(true)
+                try {
+                    val opts = Interpreter.Options().apply {
+                        setNumThreads(2)
+                        setUseXNNPACK(true)
+                    }
+                    Interpreter(modelBuffer, opts).also { interpreter = it }
+                } catch (_: Throwable) {
+                    modelBuffer.rewind()
+                    val fallbackOpts = Interpreter.Options().apply {
+                        setNumThreads(2)
+                    }
+                    Interpreter(modelBuffer, fallbackOpts).also { interpreter = it }
                 }
-                Interpreter(modelBuffer, opts).also { interpreter = it }
             } catch (_: Throwable) {
                 null
             }
@@ -82,7 +90,12 @@ object FaceNetEmbedder {
         if (fullBitmap.isRecycled || fullBitmap.width < 16 || fullBitmap.height < 16) return emptyList()
         val interp = getInterpreter(context) ?: return emptyList()
 
-        val aligned = cropAlignedFaceBitmap(fullBitmap, face) ?: return emptyList()
+        val aligned = try {
+            cropAlignedFaceBitmap(fullBitmap, face)
+        } catch (_: Throwable) {
+            null
+        } ?: return emptyList()
+
         return try {
             val nPixels = INPUT_SIZE * INPUT_SIZE
             val intPixels = IntArray(nPixels)
@@ -110,11 +123,13 @@ object FaceNetEmbedder {
                 sqDiffSum += d * d
             }
             val minStd = 1f / sqrt(totalChannels.toFloat())
-            val std = max(sqrt((sqDiffSum / totalChannels.toDouble())).toFloat(), minStd)
+            val rawStd = sqrt((sqDiffSum / totalChannels.toDouble())).toFloat()
+            val std = if (rawStd.isFinite() && rawStd > minStd) rawStd else minStd
 
             val inputBuffer = ByteBuffer.allocateDirect(totalChannels * 4).order(ByteOrder.nativeOrder())
             for (i in 0 until totalChannels) {
-                inputBuffer.putFloat((rgbFloats[i] - mean) / std)
+                val v = (rgbFloats[i] - mean) / std
+                inputBuffer.putFloat(if (v.isFinite()) v else 0f)
             }
             inputBuffer.rewind()
 
@@ -189,10 +204,19 @@ object FaceNetEmbedder {
 
     private fun l2Normalize(raw: FloatArray): List<Float> {
         var sq = 0.0
-        for (v in raw) sq += v * v
-        val norm = sqrt(sq).toFloat().coerceAtLeast(1e-6f)
+        for (v in raw) {
+            if (!v.isFinite()) return emptyList()
+            sq += v * v
+        }
+        if (!sq.isFinite() || sq <= 0.0) return emptyList()
+        val norm = sqrt(sq).toFloat()
+        if (!norm.isFinite() || norm <= 1e-6f) return emptyList()
         val out = ArrayList<Float>(raw.size)
-        for (v in raw) out.add(v / norm)
+        for (v in raw) {
+            val normalized = v / norm
+            if (!normalized.isFinite()) return emptyList()
+            out.add(normalized)
+        }
         return out
     }
 }

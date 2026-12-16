@@ -32,6 +32,16 @@ data class BrushStroke(
 
 object FaceDetectorNative {
 
+    private val accurateDetector by lazy {
+        val options = FaceDetectorOptions.Builder()
+            .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+            .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
+            .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+            .setMinFaceSize(0.08f)
+            .build()
+        FaceDetection.getClient(options)
+    }
+
     suspend fun detectFaces(
         context: Context,
         uriString: String,
@@ -43,7 +53,7 @@ object FaceDetectorNative {
 
         return try {
             val faces = detectFacesInBitmap(context, bitmap)
-            if (mediaIdForThumbCache != null && faces.isNotEmpty()) {
+            if (mediaIdForThumbCache != null && faces.isNotEmpty() && !bitmap.isRecycled) {
                 faces.forEach { face ->
                     saveFaceThumbFromBitmap(
                         context = context,
@@ -54,33 +64,37 @@ object FaceDetectorNative {
                 }
             }
             faces
+        } catch (_: Throwable) {
+            emptyList()
         } finally {
-            bitmap.recycle()
+            if (!bitmap.isRecycled) {
+                bitmap.recycle()
+            }
         }
     }
 
     suspend fun detectFacesInBitmap(context: Context, bitmap: Bitmap): List<DetectedFaceData> {
         if (bitmap.isRecycled || bitmap.width < 8 || bitmap.height < 8) return emptyList()
-        val rawFaces = suspendCancellableCoroutine<List<Face>> { cont ->
-            val options = FaceDetectorOptions.Builder()
-                .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
-                .setContourMode(FaceDetectorOptions.CONTOUR_MODE_ALL)
-                .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
-                .setMinFaceSize(0.08f)
-                .build()
-
-            val detector = FaceDetection.getClient(options)
-            val image = InputImage.fromBitmap(bitmap, 0)
-
-            detector.process(image)
-                .addOnSuccessListener { faces ->
-                    detector.close()
-                    if (cont.isActive) cont.resume(faces)
-                }
-                .addOnFailureListener {
-                    detector.close()
+        val rawFaces = try {
+            suspendCancellableCoroutine<List<Face>> { cont ->
+                try {
+                    val image = InputImage.fromBitmap(bitmap, 0)
+                    accurateDetector.process(image)
+                        .addOnSuccessListener { faces ->
+                            if (cont.isActive) cont.resume(faces ?: emptyList())
+                        }
+                        .addOnFailureListener {
+                            if (cont.isActive) cont.resume(emptyList())
+                        }
+                        .addOnCanceledListener {
+                            if (cont.isActive) cont.resume(emptyList())
+                        }
+                } catch (_: Throwable) {
                     if (cont.isActive) cont.resume(emptyList())
                 }
+            }
+        } catch (_: Throwable) {
+            emptyList()
         }
         if (rawFaces.isEmpty() || bitmap.isRecycled) return emptyList()
 
@@ -362,7 +376,7 @@ object FaceDetectorNative {
             }
             scaled.recycle()
             outFile.absolutePath
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -394,21 +408,30 @@ object FaceDetectorNative {
         for (i in 0 until SIGNATURE_DIM) {
             val x = sigA[i]
             val y = sigB[i]
+            if (!x.isFinite() || !y.isFinite()) return 0f
             dot += x * y
             na += x * x
             nb += y * y
         }
         val denom = sqrt(na) * sqrt(nb)
-        if (denom <= 1e-6f) return 0f
-        return (dot / denom).coerceIn(0f, 1f)
+        if (!denom.isFinite() || denom <= 1e-6f) return 0f
+        val cos = dot / denom
+        return if (cos.isFinite()) cos.coerceIn(0f, 1f) else 0f
     }
 
     fun normalizeL2(vec: FloatArray): List<Float> {
         var sq = 0.0
-        for (v in vec) sq += v * v
-        val norm = sqrt(sq).toFloat().coerceAtLeast(1e-6f)
+        for (v in vec) {
+            if (!v.isFinite()) continue
+            sq += v * v
+        }
+        val norm = sqrt(sq).toFloat()
+        if (!norm.isFinite() || norm <= 1e-6f) return List(vec.size) { 0f }
         val out = ArrayList<Float>(vec.size)
-        for (v in vec) out.add(v / norm)
+        for (v in vec) {
+            val safe = if (v.isFinite()) v / norm else 0f
+            out.add(if (safe.isFinite()) safe else 0f)
+        }
         return out
     }
 }

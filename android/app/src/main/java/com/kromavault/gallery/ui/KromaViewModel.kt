@@ -39,9 +39,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -76,6 +80,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val _rawMedia = MutableStateFlow<List<MediaItem>>(emptyList())
     private val _store = MutableStateFlow(repo.loadStore())
     val store: StateFlow<PersistedStoreState> = _store
+    private val saveMutex = Mutex()
+    @Volatile
+    private var pendingSaveNeeded = false
 
     private val _filter = MutableStateFlow(GalleryFilterState())
     val filter: StateFlow<GalleryFilterState> = _filter
@@ -114,7 +121,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     val autoFaceBubbles: StateFlow<List<AutoFaceBubble>> = combine(allMedia, _store) { items, st ->
         buildAutoFaceBubbles(items, st)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val clusterMergeSuggestions: StateFlow<List<FaceClusterMergeSuggestion>> = combine(
         autoFaceBubbles,
@@ -142,7 +151,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             .filter { it.similarity in FaceDetectorNative.COMPARE_MIN_THRESHOLD..0.88f }
             .sortedByDescending { it.similarity }
             .take(6)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val faceIdentifyCandidates: StateFlow<List<FaceIdentifyCandidate>> = combine(
         allMedia,
@@ -169,6 +180,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
         val ctx = getApplication<Application>()
         val thumbDir = File(ctx.cacheDir, "face_thumbs")
+        val thumbFiles = thumbDir.list()?.toHashSet().orEmpty()
         val candidates = mutableListOf<FaceIdentifyCandidate>()
 
         for (item in items) {
@@ -195,9 +207,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
                 // Uncertain zone where AI cannot confidently confirm alone -> let user compare like Google Photos
                 if (simToTarget in FaceDetectorNative.COMPARE_MIN_THRESHOLD..FaceDetectorNative.COMPARE_MAX_THRESHOLD) {
-                    val thumb = File(thumbDir, "${item.id}_${face.id}.jpg")
-                        .takeIf { it.exists() && it.length() > 100L }
-                        ?.absolutePath
+                    val thumbName = "${item.id}_${face.id}.jpg"
+                    val thumb = if (thumbFiles.contains(thumbName)) File(thumbDir, thumbName).absolutePath else null
                     candidates += FaceIdentifyCandidate(
                         mediaItem = item,
                         face = face,
@@ -214,7 +225,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             .sortedByDescending { it.similarity }
             .distinctBy { it.mediaItem.id }
             .take(12)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val visibleGalleryMedia: StateFlow<List<MediaItem>> = combine(
         allMedia,
@@ -343,7 +356,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             SortOrder.LARGEST -> filtered.sortedByDescending { it.sizeBytes }
             SortOrder.NAME_AZ -> filtered.sortedBy { it.title.lowercase() }
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val vaultedMedia: StateFlow<List<MediaItem>> = combine(allMedia) { arr ->
         arr[0].filter { it.isVaulted }.sortedByDescending { it.createdAtMs }
@@ -418,11 +433,26 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private inline fun updateStore(crossinline transform: (PersistedStoreState) -> PersistedStoreState) {
-        val next = transform(_store.value)
-        _store.value = next
+    private fun updateStore(
+        persistNow: Boolean = true,
+        transform: (PersistedStoreState) -> PersistedStoreState
+    ) {
+        _store.update { cur -> transform(cur) }
+        if (persistNow) {
+            scheduleStoreSave()
+        }
+    }
+
+    private fun scheduleStoreSave() {
+        pendingSaveNeeded = true
         viewModelScope.launch(Dispatchers.IO) {
-            repo.saveStore(next)
+            saveMutex.withLock {
+                while (pendingSaveNeeded) {
+                    pendingSaveNeeded = false
+                    val snapshot = _store.value
+                    runCatching { repo.saveStore(snapshot) }
+                }
+            }
         }
     }
 
@@ -641,15 +671,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             _faceScanProgress.value = 0 to candidates.size
             val batch = mutableMapOf<String, List<DetectedFaceData>>()
             val newlyNoFace = mutableSetOf<String>()
+            var photosSinceDiskSave = 0
             try {
                 candidates.forEachIndexed { idx, item ->
                     val detected = withContext(Dispatchers.IO) {
-                        FaceDetectorNative.detectFaces(
-                            ctx,
-                            item.uriString,
-                            mediaIdForThumbCache = item.id,
-                            maxDecodeDim = 960
-                        )
+                        try {
+                            FaceDetectorNative.detectFaces(
+                                ctx,
+                                item.uriString,
+                                mediaIdForThumbCache = item.id,
+                                maxDecodeDim = 960
+                            )
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
                     }
                     if (detected.isNotEmpty()) {
                         batch[item.id] = detected
@@ -657,25 +692,39 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         newlyNoFace.add(item.id)
                     }
                     _faceScanProgress.value = (idx + 1) to candidates.size
-                    if (batch.size >= 3) {
+                    if (batch.size >= 5) {
                         val flush = batch.toMap()
                         batch.clear()
-                        updateStore { st -> st.copy(facesMap = st.facesMap + flush) }
+                        photosSinceDiskSave += flush.size
+                        val shouldPersist = photosSinceDiskSave >= 15
+                        if (shouldPersist) photosSinceDiskSave = 0
+                        updateStore(persistNow = shouldPersist) { st -> st.copy(facesMap = st.facesMap + flush) }
                     }
-                    if (newlyNoFace.size >= 6) {
+                    if (newlyNoFace.size >= 8) {
                         _scannedNoFaceIds.value = _scannedNoFaceIds.value + newlyNoFace
                         newlyNoFace.clear()
                     }
                 }
                 if (batch.isNotEmpty()) {
                     val flush = batch.toMap()
-                    updateStore { st -> st.copy(facesMap = st.facesMap + flush) }
+                    batch.clear()
+                    photosSinceDiskSave = 0
+                    updateStore(persistNow = true) { st -> st.copy(facesMap = st.facesMap + flush) }
+                } else if (photosSinceDiskSave > 0) {
+                    photosSinceDiskSave = 0
+                    scheduleStoreSave()
                 }
                 if (newlyNoFace.isNotEmpty()) {
                     _scannedNoFaceIds.value = _scannedNoFaceIds.value + newlyNoFace
                 }
                 if (!silent) {
                     showToast("Processed ${candidates.size} photos for People search")
+                }
+            } catch (_: Throwable) {
+                // Keep partial results safely persisted without crashing UI
+                if (batch.isNotEmpty()) {
+                    val flush = batch.toMap()
+                    updateStore(persistNow = true) { st -> st.copy(facesMap = st.facesMap + flush) }
                 }
             } finally {
                 _isScanningFaces.value = false
@@ -769,6 +818,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     ): List<AutoFaceBubble> {
         val ctx = getApplication<Application>()
         val thumbDir = File(ctx.cacheDir, "face_thumbs")
+        val thumbFiles = thumbDir.list()?.toHashSet().orEmpty()
         val sigDim = FaceDetectorNative.SIGNATURE_DIM
         val mediaById = items.associateBy { it.id }
 
@@ -911,7 +961,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     else -> null
                 }
                 bestFace?.let { f ->
-                    File(thumbDir, "${mid}_${f.id}.jpg").takeIf { it.exists() && it.length() > 100L }?.absolutePath
+                    val name = "${mid}_${f.id}.jpg"
+                    if (thumbFiles.contains(name)) File(thumbDir, name).absolutePath else null
                 }
             }
 
@@ -954,9 +1005,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 val isFrontal = kotlin.math.abs(face.yawDeg) <= 26 && kotlin.math.abs(face.pitchDeg) <= 22
                 val frontScore = (100 - kotlin.math.abs(face.yawDeg) - kotlin.math.abs(face.pitchDeg)) +
                     if (isSingleFace) 40 else 0
-                val thumb = File(thumbDir, "${item.id}_${face.id}.jpg")
-                    .takeIf { it.exists() && it.length() > 100L }
-                    ?.absolutePath
+                val thumbName = "${item.id}_${face.id}.jpg"
+                val thumb = if (thumbFiles.contains(thumbName)) File(thumbDir, thumbName).absolutePath else null
                 allSamples += FaceSample(item, face, isSingleFace, isFrontal, frontScore, thumb)
             }
         }
@@ -1072,6 +1122,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
         return clusters
             .filter { it.linkedProfileId != null || it.mediaIds.isNotEmpty() }
+            .distinctBy { it.clusterId }
             .sortedWith(
                 compareByDescending<MutableCluster> { it.linkedProfileId != null }
                     .thenByDescending { it.mediaIds.size }

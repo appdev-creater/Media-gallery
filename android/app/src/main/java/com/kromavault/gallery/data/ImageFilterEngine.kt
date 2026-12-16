@@ -135,7 +135,7 @@ object ImageFilterEngine {
             context.contentResolver.openInputStream(uri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }

@@ -199,7 +199,8 @@ class KromaRepository(private val context: Context) {
 
     @Synchronized
     fun saveStore(state: PersistedStoreState) {
-        val root = JSONObject().apply {
+        try {
+            val root = JSONObject().apply {
             put("darkMode", state.darkMode)
             put("gridDensity", state.gridDensity.name)
             if (!state.pinHash.isNullOrBlank()) put("pinHash", state.pinHash)
@@ -307,8 +308,17 @@ class KromaRepository(private val context: Context) {
             val rejectedObj = JSONObject()
             state.rejectedFaceMediaMap.forEach { (k, v) -> rejectedObj.put(k, JSONArray(v.toList())) }
             put("rejectedFaceMediaMap", rejectedObj)
+            }
+            storeFile.parentFile?.mkdirs()
+            val tmpFile = File(storeFile.parentFile, "kroma_store.json.tmp")
+            tmpFile.writeText(root.toString())
+            if (!tmpFile.renameTo(storeFile)) {
+                tmpFile.copyTo(storeFile, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (_: Throwable) {
+            // Never crash background thread on storage/JSON errors
         }
-        storeFile.writeText(root.toString())
     }
 
     private fun JSONArray?.toStringSet(): Set<String> {
@@ -358,6 +368,9 @@ class KromaRepository(private val context: Context) {
     }
 
     private fun List<Float>.toJsonFloatArray(): JSONArray = JSONArray().apply {
-        forEach { v -> put(v.toDouble()) }
+        forEach { v ->
+            val d = v.toDouble()
+            put(if (d.isFinite()) d else 0.0)
+        }
     }
 }

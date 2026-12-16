@@ -127,6 +127,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -149,6 +150,7 @@ import com.kromavault.gallery.data.OrientationFilter
 import com.kromavault.gallery.data.SortOrder
 import com.kromavault.gallery.data.ViewLayoutMode
 import com.kromavault.gallery.ui.components.FaceBubbleAvatar
+import com.kromavault.gallery.ui.components.KromaImageLoader
 import com.kromavault.gallery.ui.components.MediaThumbnailView
 import com.kromavault.gallery.ui.components.PopoverActionRow
 import com.kromavault.gallery.ui.components.PopoverQuickTile
@@ -2062,8 +2064,11 @@ private fun IdentifyFaceThumb(path: String?, label: String, sizeDp: Int = 44) {
         contentAlignment = Alignment.Center
     ) {
         if (path != null && File(path).exists()) {
+            val context = LocalContext.current
+            val imageLoader = remember(context) { KromaImageLoader.get(context) }
             AsyncImage(
                 model = File(path),
+                imageLoader = imageLoader,
                 contentDescription = label,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

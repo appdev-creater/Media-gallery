@@ -899,8 +899,11 @@ fun FaceBubbleAvatar(
             ) {
                 val path = bubble.thumbPath
                 if (path != null && File(path).exists()) {
+                    val context = LocalContext.current
+                    val imageLoader = remember(context) { KromaImageLoader.get(context) }
                     AsyncImage(
                         model = File(path),
+                        imageLoader = imageLoader,
                         contentDescription = bubble.label,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
