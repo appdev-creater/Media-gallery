@@ -1,3 +1,5 @@
+import java.net.URI
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -80,13 +82,26 @@ dependencies {
 
 tasks.register("ensureFaceNetModel") {
     val modelUrl = "https://raw.githubusercontent.com/shubham0204/FaceRecognition_With_FaceNet_Android/master/app/src/main/assets/facenet_512.tflite"
-    val targetFile = file("src/main/assets/facenet_512.tflite")
+    val targetFile = layout.projectDirectory.file("src/main/assets/facenet_512.tflite").asFile
     outputs.file(targetFile)
     doLast {
         if (!targetFile.exists() || targetFile.length() < 10_000_000L) {
             targetFile.parentFile.mkdirs()
-            java.net.URL(modelUrl).openStream().use { input ->
-                targetFile.outputStream().use { output -> input.copyTo(output) }
+            val tempFile = File(targetFile.parentFile, "facenet_512.tflite.tmp")
+            URI.create(modelUrl).toURL().openStream().use { input ->
+                tempFile.outputStream().use { output -> input.copyTo(output) }
+            }
+            val downloadedBytes = tempFile.length()
+            if (downloadedBytes < 10_000_000L) {
+                tempFile.delete()
+                throw GradleException("Downloaded FaceNet model is incomplete ($downloadedBytes bytes).")
+            }
+            if (targetFile.exists()) {
+                targetFile.delete()
+            }
+            if (!tempFile.renameTo(targetFile)) {
+                tempFile.copyTo(targetFile, overwrite = true)
+                tempFile.delete()
             }
         }
     }
