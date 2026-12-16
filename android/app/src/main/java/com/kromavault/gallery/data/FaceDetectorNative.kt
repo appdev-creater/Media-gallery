@@ -382,11 +382,11 @@ object FaceDetectorNative {
     }
 
     const val SIGNATURE_DIM = FaceNetEmbedder.EMBEDDING_DIM
-    const val CLUSTER_SIM_THRESHOLD = 0.60f
-    const val MATCH_SIM_THRESHOLD = 0.56f
-    const val CENTROID_FLOOR_THRESHOLD = 0.44f
-    const val COMPARE_MIN_THRESHOLD = 0.44f
-    const val COMPARE_MAX_THRESHOLD = 0.60f
+    const val CLUSTER_SIM_THRESHOLD = 0.68f
+    const val MATCH_SIM_THRESHOLD = 0.65f
+    const val CENTROID_FLOOR_THRESHOLD = 0.56f
+    const val COMPARE_MIN_THRESHOLD = 0.50f
+    const val COMPARE_MAX_THRESHOLD = 0.68f
 
     fun maxFaceSimilarity(sig: List<Float>, bank: List<List<Float>>): Float {
         if (sig.size != SIGNATURE_DIM || bank.isEmpty()) return 0f

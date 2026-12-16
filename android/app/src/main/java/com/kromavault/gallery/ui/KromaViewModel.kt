@@ -127,8 +127,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     val clusterMergeSuggestions: StateFlow<List<FaceClusterMergeSuggestion>> = combine(
         autoFaceBubbles,
-        _filter
-    ) { bubbles, flt ->
+        _filter,
+        _store
+    ) { bubbles, flt, st ->
         val sigDim = FaceDetectorNative.SIGNATURE_DIM
         val valid = bubbles.filter { it.signature.size == sigDim }
         val sid = flt.selectedFaceProfileId ?: return@combine emptyList()
@@ -137,6 +138,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
         valid
             .filter { it.clusterId != selected.clusterId }
+            .filter { other ->
+                !st.rejectedMergePairs.contains(clusterMergePairKey(selected.clusterId, other.clusterId))
+            }
             .map { other ->
                 val otherBank = (other.refSignatures + listOf(other.signature)).filter { it.size == sigDim }
                 val sim = selectedBank.maxOfOrNull { s ->
@@ -148,7 +152,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     similarity = sim
                 )
             }
-            .filter { it.similarity in FaceDetectorNative.COMPARE_MIN_THRESHOLD..0.88f }
+            .filter { it.similarity in FaceDetectorNative.COMPARE_MIN_THRESHOLD..0.94f }
             .sortedByDescending { it.similarity }
             .take(6)
     }
@@ -383,6 +387,15 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
+        if (_store.value.faceIndexVersion < 2) {
+            val ctx = getApplication<Application>()
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    File(ctx.cacheDir, "face_thumbs").listFiles()?.forEach { it.delete() }
+                }
+            }
+            updateStore { it.copy(faceIndexVersion = 2) }
+        }
         refreshPermissionsAndMedia()
         viewModelScope.launch {
             allMedia
@@ -802,6 +815,19 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         showToast("Merged as same person")
     }
 
+    fun rejectClusterMerge(clusterA: String, clusterB: String) {
+        if (clusterA == clusterB) return
+        val key = clusterMergePairKey(clusterA, clusterB)
+        updateStore { st ->
+            st.copy(rejectedMergePairs = st.rejectedMergePairs + key)
+        }
+        showToast("Kept as different people")
+    }
+
+    private fun clusterMergePairKey(a: String, b: String): String {
+        return if (a <= b) "$a|$b" else "$b|$a"
+    }
+
     private fun resolveMergedTarget(id: String, merges: Map<String, String>): String {
         var cur = id
         val visited = HashSet<String>()
@@ -1001,8 +1027,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val isSingleFace = item.detectedFaces.size == 1
             for (face in item.detectedFaces) {
                 if (face.signature.size != sigDim) continue
-                if (!isSingleFace && face.boundingBox.width < 38) continue
-                val isFrontal = kotlin.math.abs(face.yawDeg) <= 26 && kotlin.math.abs(face.pitchDeg) <= 22
+                if (!isSingleFace && (face.boundingBox.width < 50 || face.boundingBox.height < 50)) continue
+                if (isSingleFace && face.boundingBox.width < 36) continue
+                val isFrontal = kotlin.math.abs(face.yawDeg) <= 24 && kotlin.math.abs(face.pitchDeg) <= 20
                 val frontScore = (100 - kotlin.math.abs(face.yawDeg) - kotlin.math.abs(face.pitchDeg)) +
                     if (isSingleFace) 40 else 0
                 val thumbName = "${item.id}_${face.id}.jpg"
@@ -1033,21 +1060,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     (cl.linkedProfileId != null && st.confirmedFaceMediaMap[cl.linkedProfileId]?.contains(item.id) == true)
             }
 
-            val bestScored = if (confirmedCluster != null && sample.isSingleFace) {
-                confirmedCluster to 1f
-            } else if (confirmedCluster != null) {
-                val confSim = confirmedCluster.similarityTo(face.signature)
-                if (confSim >= FaceDetectorNative.COMPARE_MIN_THRESHOLD) confirmedCluster to 1f
-                else {
-                    clusters
-                        .filter { cl ->
-                            cl.signature.size == sigDim &&
-                                st.rejectedFaceMediaMap[cl.clusterId]?.contains(item.id) != true &&
-                                (cl.linkedProfileId == null || st.rejectedFaceMediaMap[cl.linkedProfileId]?.contains(item.id) != true)
-                        }
-                        .map { cl -> cl to cl.similarityTo(face.signature) }
-                        .maxByOrNull { it.second }
-                }
+            val scoredClusters = if (confirmedCluster != null && sample.isSingleFace) {
+                listOf(confirmedCluster to 1f)
+            } else if (confirmedCluster != null && confirmedCluster.similarityTo(face.signature) >= FaceDetectorNative.COMPARE_MIN_THRESHOLD) {
+                listOf(confirmedCluster to 1f)
             } else {
                 clusters
                     .filter { cl ->
@@ -1056,8 +1072,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                             (cl.linkedProfileId == null || st.rejectedFaceMediaMap[cl.linkedProfileId]?.contains(item.id) != true)
                     }
                     .map { cl -> cl to cl.similarityTo(face.signature) }
-                    .maxByOrNull { it.second }
+                    .sortedByDescending { it.second }
             }
+
+            val bestScored = scoredClusters.firstOrNull()
+            val secondBestScore = scoredClusters.getOrNull(1)?.second ?: 0f
 
             val threshold = if (sample.isFrontal) {
                 FaceDetectorNative.CLUSTER_SIM_THRESHOLD
@@ -1065,12 +1084,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 FaceDetectorNative.MATCH_SIM_THRESHOLD
             }
 
-            val matchedCluster = bestScored?.takeIf { it.second >= threshold }?.first
+            // Ambiguity guard: if two clusters are close in score and below 0.76, leave for Google-Photos Compare prompt instead of guessing
+            val isAmbiguous = bestScored != null &&
+                bestScored.second < 0.76f &&
+                (bestScored.second - secondBestScore) < 0.04f &&
+                confirmedCluster == null
+
+            val matchedCluster = bestScored?.takeIf { !isAmbiguous && it.second >= threshold }?.first
             if (matchedCluster != null) {
                 matchedCluster.mediaIds.add(item.id)
                 if (matchedCluster.anchorMediaId == null) matchedCluster.anchorMediaId = item.id
-                // Update centroid & multi-angle ref bank only with high-confidence frontal shots so clusters never drift across ages/people
-                if ((sample.isFrontal && bestScored.second >= 0.68f) || (confirmedCluster == matchedCluster && sample.isSingleFace)) {
+                // Expand centroid & multi-angle bank ONLY on high-confidence solo frontal shots or explicit user confirmations
+                if ((sample.isSingleFace && sample.isFrontal && bestScored.second >= 0.74f) ||
+                    (confirmedCluster == matchedCluster)
+                ) {
                     matchedCluster.addCentroidSample(
                         face.signature,
                         if (sample.isSingleFace) 1.5f else 1.0f,
@@ -1083,14 +1110,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     matchedCluster.thumbPath = sample.thumbPath
                     matchedCluster.thumbFrontScore = sample.frontScore
                 }
-            } else if (sample.isFrontal || sample.isSingleFace || face.boundingBox.width >= 55) {
+            } else if ((sample.isFrontal && sample.isSingleFace) || (sample.isFrontal && face.boundingBox.width >= 60)) {
                 val rawAutoId = "cluster_${item.id}_${face.id}"
                 val mergedTargetId = resolveMergedTarget(rawAutoId, st.mergedClusterTargets)
                 val existingTarget = clusters.find { it.clusterId == mergedTargetId || it.linkedProfileId == mergedTargetId }
                 if (existingTarget != null) {
                     if (st.rejectedFaceMediaMap[existingTarget.clusterId]?.contains(item.id) != true) {
                         existingTarget.mediaIds.add(item.id)
-                        if (sample.isFrontal) existingTarget.addCentroidSample(face.signature, 1.2f, addToBank = true)
+                        if (sample.isSingleFace && sample.isFrontal) {
+                            existingTarget.addCentroidSample(face.signature, 1.2f, addToBank = true)
+                        }
                     }
                 } else {
                     val sumArr = FloatArray(sigDim)

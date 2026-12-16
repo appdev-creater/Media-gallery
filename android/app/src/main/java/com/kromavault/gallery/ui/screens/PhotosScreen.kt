@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -203,6 +204,7 @@ fun PhotosScreen(
     onConfirmFaceMatch: (targetId: String, mediaId: String) -> Unit,
     onRejectFaceMatch: (targetId: String, mediaId: String) -> Unit,
     onMergeFaceClusters: (sourceId: String, targetId: String) -> Unit,
+    onRejectClusterMerge: (sourceId: String, targetId: String) -> Unit,
     onOpenPersonEveryAngle: (profileId: String) -> Unit,
     onOpenViewer: (MediaItem) -> Unit,
     onEditItem: (MediaItem) -> Unit,
@@ -232,6 +234,9 @@ fun PhotosScreen(
     var showMoveSheet by remember { mutableStateOf(false) }
     var showSelectedDetailsSheet by remember { mutableStateOf(false) }
     var showIdentifyFacesSheet by remember { mutableStateOf(false) }
+    var removeWrongMode by remember { mutableStateOf(false) }
+    var dismissedInlineCompareForId by remember { mutableStateOf<String?>(null) }
+    var peekMediaItem by remember { mutableStateOf<MediaItem?>(null) }
     var namingBubble by remember { mutableStateOf<AutoFaceBubble?>(null) }
     var bubbleNameDraft by remember { mutableStateOf("") }
     var showHighlightsStrip by rememberSaveable { mutableStateOf(true) }
@@ -263,8 +268,9 @@ fun PhotosScreen(
     }
 
     // Back stack support inside PhotosScreen
-    BackHandler(enabled = showSearch || selectionMode) {
+    BackHandler(enabled = showSearch || selectionMode || removeWrongMode) {
         when {
+            removeWrongMode -> removeWrongMode = false
             selectionMode -> {
                 selectionMode = false
                 selectedIds.clear()
@@ -591,7 +597,7 @@ fun PhotosScreen(
                         }
                     }
 
-                    // Active Face Bubble Smart Actions (Only appears when a face bubble is selected — NO remove X button)
+                    // Active Face Bubble Smart Actions + Inline Google Photos "Is this the same person?" card
                     if (selectedBubble != null) {
                         val compareCount = faceIdentifyCandidates.size + clusterMergeSuggestions.size
                         val soloActive = filter.onlySinglePerson
@@ -612,18 +618,19 @@ fun PhotosScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = if (soloActive) {
-                                            "${selectedBubble.label} · ${items.size} solo photo(s)"
-                                        } else {
-                                            "${selectedBubble.label} · ${items.size} photo(s)"
+                                        text = when {
+                                            removeWrongMode -> "Tap any wrong photo below to remove"
+                                            soloActive -> "${selectedBubble.label} · ${items.size} solo photo(s)"
+                                            else -> "${selectedBubble.label} · ${items.size} photo(s)"
                                         },
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
+                                        color = if (removeWrongMode) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    if (selectedBubble.linkedProfileId == null) {
+                                    if (selectedBubble.linkedProfileId == null && !removeWrongMode) {
                                         Surface(
                                             shape = CircleShape,
                                             color = MaterialTheme.colorScheme.surface,
@@ -647,7 +654,9 @@ fun PhotosScreen(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState())
                                 ) {
                                     // Only Person (single-person photo of selected face)
                                     Surface(
@@ -685,7 +694,10 @@ fun PhotosScreen(
                                         color = MaterialTheme.colorScheme.surface,
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .clickable { showIdentifyFacesSheet = true }
+                                            .clickable {
+                                                dismissedInlineCompareForId = null
+                                                showIdentifyFacesSheet = true
+                                            }
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -703,6 +715,40 @@ fun PhotosScreen(
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+
+                                    // 1-Tap "Not them" removal toggle directly on grid/list
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = if (removeWrongMode) Color(0xFFEF4444) else MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                if (selectionMode) {
+                                                    selectionMode = false
+                                                    selectedIds.clear()
+                                                }
+                                                removeWrongMode = !removeWrongMode
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = "Remove wrong photos",
+                                                tint = if (removeWrongMode) Color.White else Color(0xFFEF4444),
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = if (removeWrongMode) "Done" else "Not them",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (removeWrongMode) Color.White else MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                     }
@@ -734,6 +780,182 @@ fun PhotosScreen(
                                                 text = "Masks",
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.SemiBold,
+                                                color = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Inline Google Photos-style "Is this the same person?" prompt right when opening a face bubble
+                        val nextCand = faceIdentifyCandidates.firstOrNull()
+                        val nextMerge = if (nextCand == null) clusterMergeSuggestions.firstOrNull() else null
+                        if (dismissedInlineCompareForId != selectedBubble.clusterId && (nextCand != null || nextMerge != null)) {
+                            val similarityPct = ((nextCand?.similarity ?: nextMerge?.similarity ?: 0f) * 100f).roundToInt()
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 3.dp)
+                                    .border(
+                                        width = 1.dp,
+                                        color = SapphireLight.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Is this the same person?",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = SapphireBlue.copy(alpha = 0.16f)
+                                        ) {
+                                            Text(
+                                                text = "$similarityPct% match",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = SapphireLight,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Hide comparison",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .clickable { dismissedInlineCompareForId = selectedBubble.clusterId }
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceEvenly
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            IdentifyFaceThumb(
+                                                path = selectedBubble.thumbPath,
+                                                label = selectedBubble.label,
+                                                sizeDp = 50
+                                            )
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                text = selectedBubble.label,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = "vs",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (nextCand != null) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { peekMediaItem = nextCand.mediaItem }
+                                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                            ) {
+                                                IdentifyFaceThumb(
+                                                    path = nextCand.faceThumbPath,
+                                                    label = "Candidate",
+                                                    sizeDp = 50
+                                                )
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    text = "Tap face to peek",
+                                                    fontSize = 10.sp,
+                                                    color = SapphireLight
+                                                )
+                                            }
+                                        } else if (nextMerge != null) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                IdentifyFaceThumb(
+                                                    path = nextMerge.secondary.thumbPath,
+                                                    label = nextMerge.secondary.label,
+                                                    sizeDp = 50
+                                                )
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    text = "${nextMerge.secondary.label} (${nextMerge.secondary.photoCount})",
+                                                    fontSize = 10.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (nextCand != null) {
+                                                    onRejectFaceMatch(nextCand.targetClusterId, nextCand.mediaItem.id)
+                                                } else if (nextMerge != null) {
+                                                    onRejectClusterMerge(nextMerge.secondary.clusterId, nextMerge.primary.clusterId)
+                                                }
+                                            },
+                                            shape = CircleShape,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Close,
+                                                contentDescription = null,
+                                                tint = Color(0xFFEF4444),
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Different", fontSize = 12.sp)
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (nextCand != null) {
+                                                    onConfirmFaceMatch(nextCand.targetClusterId, nextCand.mediaItem.id)
+                                                } else if (nextMerge != null) {
+                                                    onMergeFaceClusters(nextMerge.secondary.clusterId, nextMerge.primary.clusterId)
+                                                }
+                                            },
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = if (nextCand != null) "Same" else "Same (Merge)",
+                                                fontSize = 12.sp,
                                                 color = Color.White
                                             )
                                         }
@@ -861,6 +1083,13 @@ fun PhotosScreen(
                             }
                             items(items, key = { it.id }) { item ->
                                 val isSel = selectedIds.contains(item.id)
+                                val activeFaceRemoveKey = if (removeWrongMode && !selectionMode) {
+                                    filter.selectedFaceProfileId?.let { bid ->
+                                        autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
+                                            ?.let { it.linkedProfileId ?: it.clusterId }
+                                            ?: bid
+                                    }
+                                } else null
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -870,7 +1099,11 @@ fun PhotosScreen(
                                             else MaterialTheme.colorScheme.surfaceVariant
                                         )
                                         .clickable {
-                                            if (selectionMode) toggleId(item.id) else onOpenViewer(item)
+                                            when {
+                                                selectionMode -> toggleId(item.id)
+                                                activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
+                                                else -> onOpenViewer(item)
+                                            }
                                         }
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -909,6 +1142,21 @@ fun PhotosScreen(
                                             contentDescription = null,
                                             tint = if (isSel) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                    } else if (activeFaceRemoveKey != null) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFFEF4444),
+                                            modifier = Modifier.size(26.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Not this person",
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1028,23 +1276,38 @@ fun PhotosScreen(
                             }
                             items(items, key = { it.id }) { item ->
                                 val isSel = selectedIds.contains(item.id)
+                                val activeFaceRemoveKey = if (removeWrongMode && !selectionMode) {
+                                    filter.selectedFaceProfileId?.let { bid ->
+                                        autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
+                                            ?.let { it.linkedProfileId ?: it.clusterId }
+                                            ?: bid
+                                    }
+                                } else null
                                 Box(
                                     modifier = Modifier
                                         .aspectRatio(if (gridDensity == GridDensity.CARDS_2) 0.85f else 1f)
                                         .clip(RoundedCornerShape(if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp))
                                         .then(
-                                            if (isSel) {
-                                                Modifier.border(
+                                            when {
+                                                isSel -> Modifier.border(
                                                     width = 2.5.dp,
                                                     color = SapphireLight,
                                                     shape = RoundedCornerShape(if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp)
                                                 )
-                                            } else {
-                                                Modifier
+                                                activeFaceRemoveKey != null -> Modifier.border(
+                                                    width = 1.5.dp,
+                                                    color = Color(0xFFEF4444).copy(alpha = 0.65f),
+                                                    shape = RoundedCornerShape(if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp)
+                                                )
+                                                else -> Modifier
                                             }
                                         )
                                         .clickable {
-                                            if (selectionMode) toggleId(item.id) else onOpenViewer(item)
+                                            when {
+                                                selectionMode -> toggleId(item.id)
+                                                activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
+                                                else -> onOpenViewer(item)
+                                            }
                                         }
                                 ) {
                                     MediaThumbnailView(
@@ -1071,6 +1334,23 @@ fun PhotosScreen(
                                                     modifier = Modifier.size(14.dp)
                                                 )
                                             }
+                                        }
+                                    } else if (activeFaceRemoveKey != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(5.dp)
+                                                .size(22.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(0xFFEF4444)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "Not this person",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(13.dp)
+                                            )
                                         }
                                     }
                                 }
@@ -1619,6 +1899,8 @@ fun PhotosScreen(
     }
 
     LaunchedEffect(filter.selectedFaceProfileId) {
+        removeWrongMode = false
+        dismissedInlineCompareForId = null
         if (filter.selectedFaceProfileId == null && showIdentifyFacesSheet) {
             showIdentifyFacesSheet = false
         }
@@ -1644,12 +1926,41 @@ fun PhotosScreen(
                 onConfirmFaceMatch = onConfirmFaceMatch,
                 onRejectFaceMatch = onRejectFaceMatch,
                 onMergeClusters = onMergeFaceClusters,
+                onRejectClusterMerge = onRejectClusterMerge,
                 onRenameBubble = { bubble ->
                     bubbleNameDraft = if (bubble.linkedProfileId != null) bubble.label else ""
                     namingBubble = bubble
                 }
             )
         }
+    }
+
+    peekMediaItem?.let { peek ->
+        AlertDialog(
+            onDismissRequest = { peekMediaItem = null },
+            title = {
+                Text(
+                    text = peek.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontSize = 15.sp
+                )
+            },
+            text = {
+                MediaThumbnailView(
+                    item = peek,
+                    contentScale = ContentScale.Fit,
+                    showBadges = false,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { peekMediaItem = null }) { Text("Close") }
+            }
+        )
     }
 
     namingBubble?.let { target ->
@@ -1699,6 +2010,7 @@ private fun FaceCompareSheet(
     onConfirmFaceMatch: (targetId: String, mediaId: String) -> Unit,
     onRejectFaceMatch: (targetId: String, mediaId: String) -> Unit,
     onMergeClusters: (sourceId: String, targetId: String) -> Unit,
+    onRejectClusterMerge: (sourceId: String, targetId: String) -> Unit,
     onRenameBubble: (AutoFaceBubble) -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1926,36 +2238,68 @@ private fun FaceCompareSheet(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            IdentifyFaceThumb(path = pair.primary.thumbPath, label = pair.primary.label)
-                            IdentifyFaceThumb(path = pair.secondary.thumbPath, label = pair.secondary.label)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${pair.primary.label} + ${pair.secondary.label}",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${(pair.similarity * 100f).roundToInt()}% similar",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Button(
-                                onClick = {
-                                    onMergeClusters(pair.secondary.clusterId, pair.primary.clusterId)
-                                },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text("Merge", fontSize = 11.sp, color = Color.White)
+                                IdentifyFaceThumb(path = pair.primary.thumbPath, label = pair.primary.label)
+                                IdentifyFaceThumb(path = pair.secondary.thumbPath, label = pair.secondary.label)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${pair.primary.label} + ${pair.secondary.label}",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${(pair.similarity * 100f).roundToInt()}% similar · ${pair.secondary.photoCount} photo(s)",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onRejectClusterMerge(pair.secondary.clusterId, pair.primary.clusterId)
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = null,
+                                        tint = Color(0xFFEF4444),
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Different", fontSize = 12.sp)
+                                }
+                                Button(
+                                    onClick = {
+                                        onMergeClusters(pair.secondary.clusterId, pair.primary.clusterId)
+                                    },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Merge", fontSize = 12.sp, color = Color.White)
+                                }
                             }
                         }
                     }

@@ -253,6 +253,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             onConfirmFaceMatch = { tid, mid -> vm.confirmFaceMatch(tid, mid) },
                             onRejectFaceMatch = { tid, mid -> vm.rejectFaceMatch(tid, mid) },
                             onMergeFaceClusters = { src, dst -> vm.mergeFaceClusters(src, dst) },
+                            onRejectClusterMerge = { src, dst -> vm.rejectClusterMerge(src, dst) },
                             onOpenPersonEveryAngle = { pid ->
                                 pendingTargetProfileId = pid
                                 scope.launch { pagerState.animateScrollToPage(MainTab.FACES.ordinal) }

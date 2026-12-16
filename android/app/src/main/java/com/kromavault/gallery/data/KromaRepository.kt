@@ -22,7 +22,9 @@ data class PersistedStoreState(
     val faceAngles: List<FaceAngleRecord> = emptyList(),
     val mergedClusterTargets: Map<String, String> = emptyMap(),
     val confirmedFaceMediaMap: Map<String, Set<String>> = emptyMap(),
-    val rejectedFaceMediaMap: Map<String, Set<String>> = emptyMap()
+    val rejectedFaceMediaMap: Map<String, Set<String>> = emptyMap(),
+    val rejectedMergePairs: Set<String> = emptySet(),
+    val faceIndexVersion: Int = 2
 )
 
 class KromaRepository(private val context: Context) {
@@ -172,6 +174,10 @@ class KromaRepository(private val context: Context) {
                 obj.keys().forEach { k -> rejectedFaceMediaMap[k] = obj.optJSONArray(k).toStringSet() }
             }
 
+            val rejectedMergePairs = root.optJSONArray("rejectedMergePairs").toStringSet()
+            val storedIndexVersion = root.optInt("faceIndexVersion", 1)
+            val effectiveFacesMap = if (storedIndexVersion < 2) emptyMap() else facesMap
+
             PersistedStoreState(
                 darkMode = root.optBoolean("darkMode", true),
                 gridDensity = runCatching {
@@ -184,13 +190,15 @@ class KromaRepository(private val context: Context) {
                 customFoldersMap = customFoldersMap,
                 tagsMap = tagsMap,
                 editsMap = editsMap,
-                facesMap = facesMap,
+                facesMap = effectiveFacesMap,
                 customFolders = folders,
                 faceProfiles = profiles,
                 faceAngles = angles,
                 mergedClusterTargets = mergedClusterTargets,
                 confirmedFaceMediaMap = confirmedFaceMediaMap,
-                rejectedFaceMediaMap = rejectedFaceMediaMap
+                rejectedFaceMediaMap = rejectedFaceMediaMap,
+                rejectedMergePairs = rejectedMergePairs,
+                faceIndexVersion = storedIndexVersion
             )
         } catch (_: Exception) {
             PersistedStoreState()
@@ -308,6 +316,8 @@ class KromaRepository(private val context: Context) {
             val rejectedObj = JSONObject()
             state.rejectedFaceMediaMap.forEach { (k, v) -> rejectedObj.put(k, JSONArray(v.toList())) }
             put("rejectedFaceMediaMap", rejectedObj)
+            put("rejectedMergePairs", JSONArray(state.rejectedMergePairs.toList()))
+            put("faceIndexVersion", 2)
             }
             storeFile.parentFile?.mkdirs()
             val tmpFile = File(storeFile.parentFile, "kroma_store.json.tmp")
