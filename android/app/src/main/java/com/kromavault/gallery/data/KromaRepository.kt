@@ -148,7 +148,8 @@ class KromaRepository(private val context: Context) {
                         createdAtMs = o.optLong("createdAtMs", System.currentTimeMillis()),
                         yawDeg = o.optInt("yawDeg", 0),
                         pitchDeg = o.optInt("pitchDeg", 0),
-                        rollDeg = o.optInt("rollDeg", 0)
+                        rollDeg = o.optInt("rollDeg", 0),
+                        signature = o.optJSONArray("signature").toFloatList()
                     )
                 }
             }
@@ -292,6 +293,7 @@ class KromaRepository(private val context: Context) {
                         put("yawDeg", a.yawDeg)
                         put("pitchDeg", a.pitchDeg)
                         put("rollDeg", a.rollDeg)
+                        if (a.signature.isNotEmpty()) put("signature", a.signature.toJsonFloatArray())
                     })
                 }
             })

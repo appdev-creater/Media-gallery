@@ -124,17 +124,22 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         val valid = bubbles.filter { it.signature.size == sigDim }
         val sid = flt.selectedFaceProfileId ?: return@combine emptyList()
         val selected = valid.find { it.clusterId == sid || it.linkedProfileId == sid } ?: return@combine emptyList()
+        val selectedBank = (selected.refSignatures + listOf(selected.signature)).filter { it.size == sigDim }
 
         valid
             .filter { it.clusterId != selected.clusterId }
             .map { other ->
+                val otherBank = (other.refSignatures + listOf(other.signature)).filter { it.size == sigDim }
+                val sim = selectedBank.maxOfOrNull { s ->
+                    FaceDetectorNative.maxFaceSimilarity(s, otherBank)
+                } ?: FaceDetectorNative.faceSimilarity(selected.signature, other.signature)
                 FaceClusterMergeSuggestion(
                     primary = selected,
                     secondary = other,
-                    similarity = FaceDetectorNative.faceSimilarity(selected.signature, other.signature)
+                    similarity = sim
                 )
             }
-            .filter { it.similarity in 0.62f..0.88f }
+            .filter { it.similarity in FaceDetectorNative.COMPARE_MIN_THRESHOLD..0.88f }
             .sortedByDescending { it.similarity }
             .take(6)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -156,6 +161,11 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             st.rejectedFaceMediaMap[selectedBubble.clusterId].orEmpty()
         val confirmedSet = st.confirmedFaceMediaMap[targetId].orEmpty() +
             st.confirmedFaceMediaMap[selectedBubble.clusterId].orEmpty()
+        val alreadyIncludedSet = selectedBubble.mediaIds + confirmedSet
+        val targetBank = (selectedBubble.refSignatures + listOf(selectedBubble.signature))
+            .filter { it.size == sigDim }
+            .distinct()
+        if (targetBank.isEmpty()) return@combine emptyList()
 
         val ctx = getApplication<Application>()
         val thumbDir = File(ctx.cacheDir, "face_thumbs")
@@ -163,13 +173,14 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
         for (item in items) {
             if (item.isVaulted || item.kind != MediaKind.PHOTO || item.detectedFaces.isEmpty()) continue
-            if (rejectedSet.contains(item.id) || confirmedSet.contains(item.id)) continue
+            if (rejectedSet.contains(item.id) || alreadyIncludedSet.contains(item.id)) continue
 
             for (face in item.detectedFaces) {
                 if (face.signature.size != sigDim) continue
-                val simToTarget = FaceDetectorNative.faceSimilarity(face.signature, selectedBubble.signature)
-                // Uncertain zone (0.62..0.83) where AI cannot confidently confirm alone -> let user compare like Google Photos
-                if (simToTarget in 0.62f..0.83f) {
+                if (item.detectedFaces.size > 1 && face.boundingBox.width < 36) continue
+                val simToTarget = FaceDetectorNative.maxFaceSimilarity(face.signature, targetBank)
+                // Uncertain zone where AI cannot confidently confirm alone -> let user compare like Google Photos
+                if (simToTarget in FaceDetectorNative.COMPARE_MIN_THRESHOLD..FaceDetectorNative.COMPARE_MAX_THRESHOLD) {
                     val thumb = File(thumbDir, "${item.id}_${face.id}.jpg")
                         .takeIf { it.exists() && it.length() > 100L }
                         ?.absolutePath
@@ -224,14 +235,23 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             buildSet {
                 selectedBubble?.mediaIds?.let { addAll(it) }
                 addAll(targetConfirmedIds)
-                targetProfile?.anchorMediaId?.let { add(it) }
-                targetProfile?.id?.let { tpid ->
-                    st.faceAngles.filter { it.profileId == tpid }.forEach { add(it.sourceMediaId) }
+                if (selectedBubble == null) {
+                    targetProfile?.anchorMediaId?.let { add(it) }
+                    targetProfile?.id?.let { tpid ->
+                        st.faceAngles.filter { it.profileId == tpid }.forEach { add(it.sourceMediaId) }
+                    }
                 }
             }
         } else {
             emptySet()
         }
+        val targetBank = (
+            selectedBubble?.refSignatures.orEmpty() +
+                listOfNotNull(
+                    selectedBubble?.signature?.takeIf { it.size == sigDim },
+                    targetProfile?.signature?.takeIf { it.size == sigDim }
+                )
+            ).filter { it.size == sigDim }.distinct()
         val validClusterCentroids = bubbles.filter { it.signature.size == sigDim }
 
         val filtered = nonVaulted.filter { item ->
@@ -253,22 +273,26 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (item.kind != MediaKind.PHOTO) return@filter false
                 if (targetRejectedIds.contains(item.id)) return@filter false
                 val linkedDirect = targetSourceIds.contains(item.id)
-                val targetSig = selectedBubble?.signature?.takeIf { it.size == sigDim }
-                    ?: targetProfile?.signature?.takeIf { it.size == sigDim }
-                    ?: emptyList()
-                val matchedByFace = targetSig.size == sigDim && item.detectedFaces.any { face ->
+                val matchedByFace = targetBank.isNotEmpty() && item.detectedFaces.any { face ->
                     if (face.signature.size != sigDim) return@any false
-                    val simToTarget = FaceDetectorNative.faceSimilarity(face.signature, targetSig)
+                    val simToTarget = FaceDetectorNative.maxFaceSimilarity(face.signature, targetBank)
                     if (simToTarget < FaceDetectorNative.MATCH_SIM_THRESHOLD) return@any false
-                    if (simToTarget >= 0.86f) return@any true
+                    if (simToTarget >= 0.84f) return@any true
                     // Voronoi nearest-cluster guard: ensure this face doesn't clearly belong to a different person
-                    val nearest = validClusterCentroids.maxByOrNull { cl ->
-                        FaceDetectorNative.faceSimilarity(face.signature, cl.signature)
+                    var bestOtherCluster: AutoFaceBubble? = null
+                    var bestOtherSim = 0f
+                    for (cl in validClusterCentroids) {
+                        val clBank = cl.refSignatures.ifEmpty { listOf(cl.signature) }
+                        val s = FaceDetectorNative.maxFaceSimilarity(face.signature, clBank)
+                        if (s > bestOtherSim) {
+                            bestOtherSim = s
+                            bestOtherCluster = cl
+                        }
                     }
-                    nearest == null ||
-                        nearest.clusterId == selectedBubble?.clusterId ||
-                        nearest.linkedProfileId == selectedBubble?.linkedProfileId ||
-                        FaceDetectorNative.faceSimilarity(face.signature, nearest.signature) - simToTarget < 0.025f
+                    bestOtherCluster == null ||
+                        bestOtherCluster.clusterId == selectedBubble?.clusterId ||
+                        bestOtherCluster.linkedProfileId == selectedBubble?.linkedProfileId ||
+                        bestOtherSim - simToTarget < 0.025f
                 }
                 if (!linkedDirect && !matchedByFace) return@filter false
             }
@@ -375,7 +399,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             _rawMedia.value = scanned
             _isLoadingMedia.value = false
             if (perms.hasAnyVisual && scanned.isNotEmpty()) {
-                scanGalleryFaces(maxPhotos = 60, silent = true)
+                scanGalleryFaces(maxPhotos = 180, silent = true)
             }
         }
     }
@@ -606,7 +630,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 candidates.forEachIndexed { idx, item ->
                     val detected = withContext(Dispatchers.IO) {
-                        FaceDetectorNative.detectFaces(ctx, item.uriString, mediaIdForThumbCache = item.id)
+                        FaceDetectorNative.detectFaces(
+                            ctx,
+                            item.uriString,
+                            mediaIdForThumbCache = item.id,
+                            maxDecodeDim = 960
+                        )
                     }
                     if (detected.isNotEmpty()) {
                         batch[item.id] = detected
@@ -739,47 +768,131 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             var signature: List<Float>,
             val centroidSum: FloatArray,
             var centroidWeight: Float,
+            val refSignatures: MutableList<List<Float>>,
             val mediaIds: MutableSet<String>
         ) {
-            fun addCentroidSample(sig: List<Float>, weight: Float) {
+            fun addCentroidSample(sig: List<Float>, weight: Float, addToBank: Boolean = true) {
                 if (sig.size != sigDim) return
                 for (i in 0 until sigDim) {
                     centroidSum[i] += sig[i] * weight
                 }
                 centroidWeight += weight
                 signature = FaceDetectorNative.normalizeL2(centroidSum)
+                if (addToBank && refSignatures.size < 8) {
+                    val alreadyCovered = refSignatures.any {
+                        FaceDetectorNative.faceSimilarity(it, sig) >= 0.94f
+                    }
+                    if (!alreadyCovered) {
+                        refSignatures.add(sig)
+                    }
+                }
+            }
+
+            fun similarityTo(faceSig: List<Float>): Float {
+                val centroidSim = FaceDetectorNative.faceSimilarity(faceSig, signature)
+                val bankSim = FaceDetectorNative.maxFaceSimilarity(faceSig, refSignatures)
+                return maxOf(centroidSim, bankSim)
             }
         }
 
         val clusters = mutableListOf<MutableCluster>()
 
-        // 1. Seed clusters from saved named profiles (auto-refreshing signature to 48-dim from anchor photo if needed)
+        // 1. Seed clusters from saved named profiles + saved Face Masks (multi-angle bank)
         st.faceProfiles.forEach { prof ->
-            val savedCutout = st.faceAngles.firstOrNull {
-                it.profileId == prof.id && File(it.cutoutFilePath).exists()
-            }?.cutoutFilePath
-            val initialMedia = buildSet {
-                prof.anchorMediaId?.let { add(it) }
-                st.faceAngles.filter { it.profileId == prof.id }.forEach { add(it.sourceMediaId) }
-                st.confirmedFaceMediaMap[prof.id]?.let { addAll(it) }
-            }.toMutableSet()
+            val profAngles = st.faceAngles.filter { it.profileId == prof.id }
+            val rejectedSet = st.rejectedFaceMediaMap[prof.id].orEmpty()
+            val confirmedSet = st.confirmedFaceMediaMap[prof.id].orEmpty()
+            val savedCutout = profAngles.firstOrNull { File(it.cutoutFilePath).exists() }?.cutoutFilePath
+
+            // Resolve every saved mask's signature accurately using stored sig or exact pose match (never blind firstOrNull on group photos!)
+            val angleResolvedSigs = profAngles.mapNotNull { ang ->
+                if (ang.signature.size == sigDim) {
+                    ang.signature
+                } else {
+                    val srcFaces = mediaById[ang.sourceMediaId]?.detectedFaces
+                        ?.filter { it.signature.size == sigDim }
+                        .orEmpty()
+                    when {
+                        srcFaces.isEmpty() -> null
+                        srcFaces.size == 1 -> srcFaces.first().signature
+                        else -> srcFaces
+                            .map { f ->
+                                f to FaceDetectorNative.angleDistanceDeg(
+                                    f.yawDeg, f.pitchDeg, f.rollDeg,
+                                    ang.yawDeg, ang.pitchDeg, ang.rollDeg
+                                )
+                            }
+                            .filter { it.second <= 26f }
+                            .minByOrNull { it.second }
+                            ?.first?.signature
+                    }
+                }
+            }
 
             val effectiveSig = prof.signature.takeIf { it.size == sigDim }
+                ?: angleResolvedSigs.firstOrNull()
                 ?: run {
-                    val anchorItem = (prof.anchorMediaId ?: initialMedia.firstOrNull())?.let { mediaById[it] }
-                    anchorItem?.detectedFaces?.firstOrNull { it.signature.size == sigDim }?.signature
-                }.orEmpty()
+                    val anchorItem = prof.anchorMediaId?.let { mediaById[it] }
+                    val validFaces = anchorItem?.detectedFaces?.filter { it.signature.size == sigDim }.orEmpty()
+                    // Only recover automatically from anchor photo if it's a solo shot (so we never pick a baby in a group shot!)
+                    if (validFaces.size == 1) validFaces.first().signature else null
+                }
+                ?: emptyList()
+
+            val bank = mutableListOf<List<Float>>()
+            if (effectiveSig.size == sigDim) bank += effectiveSig
+            angleResolvedSigs.forEach { s ->
+                if (s.size == sigDim && bank.size < 10 && bank.none { FaceDetectorNative.faceSimilarity(it, s) >= 0.96f }) {
+                    bank += s
+                }
+            }
 
             val sumArr = FloatArray(sigDim)
             var initWeight = 0f
             if (effectiveSig.size == sigDim) {
                 for (i in 0 until sigDim) sumArr[i] = effectiveSig[i] * 2.5f
                 initWeight = 2.5f
+            } else if (bank.isNotEmpty()) {
+                for (s in bank) {
+                    for (i in 0 until sigDim) sumArr[i] += s[i] * 1.5f
+                    initWeight += 1.5f
+                }
             }
+            val seedCentroid = if (initWeight > 0f) FaceDetectorNative.normalizeL2(sumArr) else effectiveSig
+
+            val initialMedia = buildSet {
+                confirmedSet.filterNot { rejectedSet.contains(it) }.forEach { add(it) }
+                val candidateAnchors = buildList {
+                    prof.anchorMediaId?.let { add(it) }
+                    profAngles.forEach { add(it.sourceMediaId) }
+                }.distinct()
+                candidateAnchors.forEach { mid ->
+                    if (rejectedSet.contains(mid)) return@forEach
+                    val mItem = mediaById[mid]
+                    val mFaces = mItem?.detectedFaces.orEmpty()
+                    val safeMatch = when {
+                        mFaces.isEmpty() -> true
+                        mFaces.size == 1 -> bank.isEmpty() ||
+                            mFaces.first().signature.size != sigDim ||
+                            FaceDetectorNative.maxFaceSimilarity(mFaces.first().signature, bank) >= FaceDetectorNative.COMPARE_MIN_THRESHOLD
+                        else -> bank.isNotEmpty() && mFaces.any { f ->
+                            FaceDetectorNative.maxFaceSimilarity(f.signature, bank) >= FaceDetectorNative.MATCH_SIM_THRESHOLD
+                        }
+                    }
+                    if (safeMatch) add(mid)
+                }
+            }.toMutableSet()
 
             val anchorThumb = prof.anchorMediaId?.let { mid ->
-                val anchorFace = mediaById[mid]?.detectedFaces?.firstOrNull()
-                anchorFace?.let { f ->
+                val mFaces = mediaById[mid]?.detectedFaces.orEmpty()
+                val bestFace = when {
+                    mFaces.isEmpty() -> null
+                    mFaces.size == 1 -> mFaces.first()
+                    bank.isNotEmpty() -> mFaces.maxByOrNull { f -> FaceDetectorNative.maxFaceSimilarity(f.signature, bank) }
+                        ?.takeIf { f -> FaceDetectorNative.maxFaceSimilarity(f.signature, bank) >= FaceDetectorNative.MATCH_SIM_THRESHOLD }
+                    else -> null
+                }
+                bestFace?.let { f ->
                     File(thumbDir, "${mid}_${f.id}.jpg").takeIf { it.exists() && it.length() > 100L }?.absolutePath
                 }
             }
@@ -791,15 +904,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 anchorMediaId = prof.anchorMediaId,
                 thumbPath = savedCutout ?: anchorThumb,
                 thumbFrontScore = if (savedCutout != null) 999 else if (anchorThumb != null) 150 else -1,
-                signature = effectiveSig,
+                signature = seedCentroid,
                 centroidSum = sumArr,
                 centroidWeight = initWeight,
+                refSignatures = bank,
                 mediaIds = initialMedia
             )
         }
 
         // 2. Two-pass clustering across all face-indexed photos:
-        //    Pass 1: near-frontal faces seed clean centroids; Pass 2: angled faces join nearest centroid.
+        //    Pass 1: near-frontal faces seed clean centroids; Pass 2: angled faces join nearest centroid / mask bank.
         val photosWithFaces = items
             .filter { !it.isVaulted && it.kind == MediaKind.PHOTO && it.detectedFaces.isNotEmpty() }
             .sortedByDescending { it.createdAtMs }
@@ -818,7 +932,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val isSingleFace = item.detectedFaces.size == 1
             for (face in item.detectedFaces) {
                 if (face.signature.size != sigDim) continue
-                if (!isSingleFace && face.boundingBox.width < 45) continue
+                if (!isSingleFace && face.boundingBox.width < 42) continue
                 val isFrontal = kotlin.math.abs(face.yawDeg) <= 26 && kotlin.math.abs(face.pitchDeg) <= 22
                 val frontScore = (100 - kotlin.math.abs(face.yawDeg) - kotlin.math.abs(face.pitchDeg)) +
                     if (isSingleFace) 40 else 0
@@ -836,14 +950,27 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val item = sample.item
             val face = sample.face
 
-            // Check explicit user confirmation first
+            // Check explicit user confirmation first (if solo or matches best face in photo)
             val confirmedCluster = clusters.firstOrNull { cl ->
                 st.confirmedFaceMediaMap[cl.clusterId]?.contains(item.id) == true ||
                     (cl.linkedProfileId != null && st.confirmedFaceMediaMap[cl.linkedProfileId]?.contains(item.id) == true)
             }
 
-            val bestScored = if (confirmedCluster != null) {
+            val bestScored = if (confirmedCluster != null && sample.isSingleFace) {
                 confirmedCluster to 1f
+            } else if (confirmedCluster != null) {
+                val confSim = confirmedCluster.similarityTo(face.signature)
+                if (confSim >= FaceDetectorNative.COMPARE_MIN_THRESHOLD) confirmedCluster to 1f
+                else {
+                    clusters
+                        .filter { cl ->
+                            cl.signature.size == sigDim &&
+                                st.rejectedFaceMediaMap[cl.clusterId]?.contains(item.id) != true &&
+                                (cl.linkedProfileId == null || st.rejectedFaceMediaMap[cl.linkedProfileId]?.contains(item.id) != true)
+                        }
+                        .map { cl -> cl to cl.similarityTo(face.signature) }
+                        .maxByOrNull { it.second }
+                }
             } else {
                 clusters
                     .filter { cl ->
@@ -851,7 +978,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                             st.rejectedFaceMediaMap[cl.clusterId]?.contains(item.id) != true &&
                             (cl.linkedProfileId == null || st.rejectedFaceMediaMap[cl.linkedProfileId]?.contains(item.id) != true)
                     }
-                    .map { cl -> cl to FaceDetectorNative.faceSimilarity(face.signature, cl.signature) }
+                    .map { cl -> cl to cl.similarityTo(face.signature) }
                     .maxByOrNull { it.second }
             }
 
@@ -865,9 +992,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             if (matchedCluster != null) {
                 matchedCluster.mediaIds.add(item.id)
                 if (matchedCluster.anchorMediaId == null) matchedCluster.anchorMediaId = item.id
-                // Update centroid carefully with frontal/high-confidence faces so centroid never drifts
-                if (sample.isFrontal && (bestScored.second >= 0.82f || confirmedCluster != null)) {
-                    matchedCluster.addCentroidSample(face.signature, if (sample.isSingleFace) 1.5f else 1.0f)
+                // Update centroid & multi-angle ref bank carefully so clusters handle different angles without drifting
+                if ((sample.isFrontal && bestScored.second >= 0.78f) || (confirmedCluster == matchedCluster && sample.isSingleFace)) {
+                    matchedCluster.addCentroidSample(
+                        face.signature,
+                        if (sample.isSingleFace) 1.5f else 1.0f,
+                        addToBank = true
+                    )
                 }
                 if (sample.thumbPath != null &&
                     (matchedCluster.thumbPath == null || (matchedCluster.linkedProfileId == null && sample.frontScore > matchedCluster.thumbFrontScore))
@@ -882,7 +1013,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (existingTarget != null) {
                     if (st.rejectedFaceMediaMap[existingTarget.clusterId]?.contains(item.id) != true) {
                         existingTarget.mediaIds.add(item.id)
-                        if (sample.isFrontal) existingTarget.addCentroidSample(face.signature, 1.2f)
+                        if (sample.isFrontal) existingTarget.addCentroidSample(face.signature, 1.2f, addToBank = true)
                     }
                 } else {
                     val sumArr = FloatArray(sigDim)
@@ -898,6 +1029,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         signature = face.signature,
                         centroidSum = sumArr,
                         centroidWeight = w,
+                        refSignatures = mutableListOf(face.signature),
                         mediaIds = mutableSetOf(item.id)
                     )
                 }
@@ -925,6 +1057,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     anchorMediaId = cl.anchorMediaId,
                     thumbPath = cl.thumbPath,
                     signature = cl.signature,
+                    refSignatures = cl.refSignatures.toList(),
                     mediaIds = cl.mediaIds.toSet(),
                     photoCount = cl.mediaIds.size
                 )
@@ -963,7 +1096,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 createdAtMs = System.currentTimeMillis(),
                 yawDeg = yawDeg,
                 pitchDeg = pitchDeg,
-                rollDeg = rollDeg
+                rollDeg = rollDeg,
+                signature = faceSignature
             )
             withContext(Dispatchers.Main) {
                 updateStore { st ->
@@ -972,10 +1106,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         st.faceAngles
                     }
-                    val updatedProfiles = if (faceSignature.isNotEmpty()) {
+                    val updatedProfiles = if (faceSignature.size == FaceDetectorNative.SIGNATURE_DIM) {
                         st.faceProfiles.map { p ->
-                            if (p.id == profileId && p.signature.isEmpty()) {
-                                p.copy(anchorMediaId = sourceMediaId, signature = faceSignature)
+                            if (p.id == profileId && p.signature.size != FaceDetectorNative.SIGNATURE_DIM) {
+                                p.copy(anchorMediaId = p.anchorMediaId ?: sourceMediaId, signature = faceSignature)
                             } else {
                                 p
                             }
@@ -998,34 +1132,65 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun findUniqueAnglesForPerson(
         profileId: String,
-        scanUnscannedLimit: Int = 60,
+        scanUnscannedLimit: Int = 120,
         onProgress: (Int, Int) -> Unit = { _, _ -> }
     ): List<PersonAngleCandidate> {
         val ctx = getApplication<Application>()
         val st = _store.value
         val profile = st.faceProfiles.find { it.id == profileId } ?: return emptyList()
         val existingAngles = st.faceAngles.filter { it.profileId == profileId }
+        val sigDim = FaceDetectorNative.SIGNATURE_DIM
 
-        var refSig = profile.signature
-        if (refSig.isEmpty()) {
-            val anchorMediaId = profile.anchorMediaId ?: existingAngles.firstOrNull()?.sourceMediaId
-            val anchorItem = anchorMediaId?.let { mid -> allMedia.value.find { it.id == mid } }
-            if (anchorItem != null) {
-                val anchorFaces = detectFacesForItem(anchorItem)
-                val firstSig = anchorFaces.firstOrNull { it.signature.isNotEmpty() }?.signature
-                if (!firstSig.isNullOrEmpty()) {
-                    refSig = firstSig
-                    updateStore { cur ->
-                        cur.copy(faceProfiles = cur.faceProfiles.map { p ->
-                            if (p.id == profileId) p.copy(anchorMediaId = anchorItem.id, signature = firstSig) else p
-                        })
+        val refBank = mutableListOf<List<Float>>()
+        if (profile.signature.size == sigDim) refBank += profile.signature
+        existingAngles.forEach { ang ->
+            if (ang.signature.size == sigDim) {
+                refBank += ang.signature
+            } else {
+                val srcItem = allMedia.value.find { it.id == ang.sourceMediaId }
+                if (srcItem != null) {
+                    val srcFaces = detectFacesForItem(srcItem).filter { it.signature.size == sigDim }
+                    val matchedFace = if (srcFaces.size == 1) {
+                        srcFaces.first()
+                    } else {
+                        srcFaces.minByOrNull { f ->
+                            FaceDetectorNative.angleDistanceDeg(
+                                f.yawDeg, f.pitchDeg, f.rollDeg,
+                                ang.yawDeg, ang.pitchDeg, ang.rollDeg
+                            )
+                        }?.takeIf { f ->
+                            FaceDetectorNative.angleDistanceDeg(
+                                f.yawDeg, f.pitchDeg, f.rollDeg,
+                                ang.yawDeg, ang.pitchDeg, ang.rollDeg
+                            ) <= 26f
+                        }
                     }
+                    if (matchedFace != null) refBank += matchedFace.signature
                 }
             }
         }
 
+        if (refBank.isEmpty()) {
+            val anchorMediaId = profile.anchorMediaId ?: existingAngles.firstOrNull()?.sourceMediaId
+            val anchorItem = anchorMediaId?.let { mid -> allMedia.value.find { it.id == mid } }
+            if (anchorItem != null) {
+                val anchorFaces = detectFacesForItem(anchorItem)
+                val firstSig = anchorFaces.firstOrNull { it.signature.size == sigDim }?.signature
+                if (!firstSig.isNullOrEmpty()) {
+                    refBank += firstSig
+                }
+            }
+        }
+
+        if (refBank.isNotEmpty() && profile.signature.size != sigDim) {
+            updateStore { cur ->
+                cur.copy(faceProfiles = cur.faceProfiles.map { p ->
+                    if (p.id == profileId) p.copy(signature = refBank.first()) else p
+                })
+            }
+        }
+
         val photos = allMedia.value.filter { it.kind == MediaKind.PHOTO && !it.isVaulted }
-        val sigDim = FaceDetectorNative.SIGNATURE_DIM
         val toScan = photos
             .filter { it.detectedFaces.isEmpty() || it.detectedFaces.any { f -> f.signature.size != sigDim } }
             .take(scanUnscannedLimit)
@@ -1033,7 +1198,12 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val scannedBatch = mutableMapOf<String, List<DetectedFaceData>>()
             toScan.forEachIndexed { idx, item ->
                 val detected = withContext(Dispatchers.IO) {
-                    FaceDetectorNative.detectFaces(ctx, item.uriString, mediaIdForThumbCache = item.id)
+                    FaceDetectorNative.detectFaces(
+                        ctx,
+                        item.uriString,
+                        mediaIdForThumbCache = item.id,
+                        maxDecodeDim = 960
+                    )
                 }
                 if (detected.isNotEmpty()) scannedBatch[item.id] = detected
                 onProgress(idx + 1, toScan.size)
@@ -1044,18 +1214,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val latestFacesMap = _store.value.facesMap
+        val rejectedIds = _store.value.rejectedFaceMediaMap[profileId].orEmpty()
         val rawMatches = mutableListOf<PersonAngleCandidate>()
         for (item in photos) {
+            if (rejectedIds.contains(item.id)) continue
             val faces = latestFacesMap[item.id] ?: item.detectedFaces
             if (faces.isEmpty()) continue
             val isSolo = faces.size == 1
             val isAnchor = item.id == profile.anchorMediaId || existingAngles.any { it.sourceMediaId == item.id }
-            val bestMatch = if (refSig.size == sigDim) {
+            val bestMatch = if (refBank.isNotEmpty()) {
                 faces.mapNotNull { f ->
-                    val sim = FaceDetectorNative.faceSimilarity(f.signature, refSig)
-                    if (sim >= FaceDetectorNative.MATCH_SIM_THRESHOLD || isAnchor) f to sim else null
+                    val sim = FaceDetectorNative.maxFaceSimilarity(f.signature, refBank)
+                    if (sim >= FaceDetectorNative.MATCH_SIM_THRESHOLD || (isAnchor && isSolo)) f to sim else null
                 }.maxByOrNull { it.second }
-            } else if (isAnchor) {
+            } else if (isAnchor && isSolo) {
                 faces.firstOrNull()?.let { it to 1f }
             } else {
                 null
@@ -1136,7 +1308,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     createdAtMs = System.currentTimeMillis(),
                     yawDeg = cand.face.yawDeg,
                     pitchDeg = cand.face.pitchDeg,
-                    rollDeg = cand.face.rollDeg
+                    rollDeg = cand.face.rollDeg,
+                    signature = cand.face.signature
                 )
             }
         }
@@ -1151,7 +1324,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                         rec.rollDeg
                     ) == null
                 }
-                st.copy(faceAngles = nonDup + st.faceAngles)
+                val fallbackSig = nonDup.firstOrNull { it.signature.size == FaceDetectorNative.SIGNATURE_DIM }?.signature
+                val updatedProfiles = if (fallbackSig != null) {
+                    st.faceProfiles.map { p ->
+                        if (p.id == profileId && p.signature.size != FaceDetectorNative.SIGNATURE_DIM) {
+                            p.copy(signature = fallbackSig)
+                        } else p
+                    }
+                } else {
+                    st.faceProfiles
+                }
+                st.copy(
+                    faceProfiles = updatedProfiles,
+                    faceAngles = nonDup + st.faceAngles
+                )
             }
             showToast("Saved ${createdRecords.size} unique angle mask(s)")
         }

@@ -36,9 +36,10 @@ object FaceDetectorNative {
     suspend fun detectFaces(
         context: Context,
         uriString: String,
-        mediaIdForThumbCache: String? = null
+        mediaIdForThumbCache: String? = null,
+        maxDecodeDim: Int = 1400
     ): List<DetectedFaceData> {
-        val bitmap = ImageFilterEngine.loadDecodedBitmap(context, uriString, 1400)
+        val bitmap = ImageFilterEngine.loadDecodedBitmap(context, uriString, maxDecodeDim)
             ?: return emptyList()
 
         return try {
@@ -365,33 +366,69 @@ object FaceDetectorNative {
         }
     }
 
-    const val SIGNATURE_DIM = 48
-    const val CLUSTER_SIM_THRESHOLD = 0.80f
-    const val MATCH_SIM_THRESHOLD = 0.77f
+    const val SIGNATURE_DIM = 64
+    private const val GEOM_DIM = 24
+    const val CLUSTER_SIM_THRESHOLD = 0.70f
+    const val MATCH_SIM_THRESHOLD = 0.65f
+    const val COMPARE_MIN_THRESHOLD = 0.46f
+    const val COMPARE_MAX_THRESHOLD = 0.74f
+
+    fun maxFaceSimilarity(sig: List<Float>, bank: List<List<Float>>): Float {
+        if (sig.size != SIGNATURE_DIM || bank.isEmpty()) return 0f
+        var best = 0f
+        for (ref in bank) {
+            if (ref.size == SIGNATURE_DIM) {
+                val s = faceSimilarity(sig, ref)
+                if (s > best) best = s
+            }
+        }
+        return best
+    }
 
     fun faceSimilarity(sigA: List<Float>, sigB: List<Float>): Float {
-        if (sigA.isEmpty() || sigB.isEmpty() || sigA.size != sigB.size) return 0f
-        var dot = 0f
-        var normA = 0f
-        var normB = 0f
-        for (i in sigA.indices) {
-            val a = sigA[i]
-            val b = sigB[i]
-            dot += a * b
-            normA += a * a
-            normB += b * b
+        if (sigA.size != SIGNATURE_DIM || sigB.size != SIGNATURE_DIM) return 0f
+        val cosGeom = sliceCosine(sigA, sigB, 0, GEOM_DIM).coerceIn(0f, 1f)
+        val cosTex = sliceCosine(sigA, sigB, GEOM_DIM, SIGNATURE_DIM).coerceIn(0f, 1f)
+        if (cosGeom < 0.15f || cosTex < 0.10f) {
+            return (min(cosGeom, cosTex) * 0.8f).coerceIn(0f, 1f)
         }
-        val denom = sqrt(normA) * sqrt(normB)
+        val linear = 0.42f * cosGeom + 0.58f * cosTex
+        val harmonic = sqrt((cosGeom * cosTex).toDouble()).toFloat()
+        return (linear * 0.68f + harmonic * 0.32f).coerceIn(0f, 1f)
+    }
+
+    private fun sliceCosine(a: List<Float>, b: List<Float>, start: Int, end: Int): Float {
+        var dot = 0f
+        var na = 0f
+        var nb = 0f
+        for (i in start until end) {
+            val x = a[i]
+            val y = b[i]
+            dot += x * y
+            na += x * x
+            nb += y * y
+        }
+        val denom = sqrt(na) * sqrt(nb)
         if (denom <= 1e-5f) return 0f
-        val cos = (dot / denom).coerceIn(-1f, 1f)
-        return ((cos + 1f) * 0.5f).coerceIn(0f, 1f)
+        return (dot / denom).coerceIn(-1f, 1f)
     }
 
     fun normalizeL2(vec: FloatArray): List<Float> {
+        if (vec.size == SIGNATURE_DIM) {
+            // Normalize geometry block (0..23) and texture block (24..63) independently
+            normalizeSlice(vec, 0, GEOM_DIM)
+            normalizeSlice(vec, GEOM_DIM, SIGNATURE_DIM)
+            return vec.toList()
+        }
+        normalizeSlice(vec, 0, vec.size)
+        return vec.toList()
+    }
+
+    private fun normalizeSlice(arr: FloatArray, start: Int, end: Int) {
         var sq = 0.0
-        for (v in vec) sq += v * v
+        for (i in start until end) sq += arr[i] * arr[i]
         val norm = sqrt(sq).toFloat().coerceAtLeast(1e-4f)
-        return vec.map { it / norm }
+        for (i in start until end) arr[i] /= norm
     }
 
     private fun computeFaceSignature(
@@ -403,13 +440,13 @@ object FaceDetectorNative {
         val boxH = box.height().toFloat().coerceAtLeast(1f)
         val cx = box.exactCenterX()
         val cy = box.exactCenterY()
-        val scale = max(1f, hypot(boxW.toDouble(), boxH.toDouble()).toFloat())
 
         val rollRad = Math.toRadians((-face.headEulerAngleZ).toDouble())
         val cosRoll = kotlin.math.cos(rollRad).toFloat()
         val sinRoll = kotlin.math.sin(rollRad).toFloat()
-        val yawRad = Math.toRadians(face.headEulerAngleY.toDouble().coerceIn(-55.0, 55.0))
-        val yawComp = (1f / kotlin.math.cos(yawRad).toFloat().coerceAtLeast(0.55f)).coerceIn(1f, 1.8f)
+        val yawDegAbs = abs(face.headEulerAngleY).coerceIn(0f, 60f)
+        val yawComp = (1f / kotlin.math.cos(Math.toRadians(yawDegAbs.toDouble())).toFloat().coerceAtLeast(0.50f))
+            .coerceIn(1f, 1.85f)
 
         fun rotatePoint(pt: android.graphics.PointF?): android.graphics.PointF? {
             if (pt == null) return null
@@ -421,164 +458,292 @@ object FaceDetectorNative {
             )
         }
 
+        fun contourCenter(type: Int): android.graphics.PointF? {
+            val pts = face.getContour(type)?.points ?: return null
+            if (pts.isEmpty()) return null
+            var sx = 0f
+            var sy = 0f
+            pts.forEach { p ->
+                val r = rotatePoint(p)!!
+                sx += r.x
+                sy += r.y
+            }
+            return android.graphics.PointF(sx / pts.size, sy / pts.size)
+        }
+
         val leftEye = rotatePoint(face.getLandmark(FaceLandmark.LEFT_EYE)?.position)
+            ?: contourCenter(FaceContour.LEFT_EYE)
         val rightEye = rotatePoint(face.getLandmark(FaceLandmark.RIGHT_EYE)?.position)
+            ?: contourCenter(FaceContour.RIGHT_EYE)
         val nose = rotatePoint(face.getLandmark(FaceLandmark.NOSE_BASE)?.position)
+            ?: contourCenter(FaceContour.NOSE_BOTTOM)
         val mouthLeft = rotatePoint(face.getLandmark(FaceLandmark.MOUTH_LEFT)?.position)
         val mouthRight = rotatePoint(face.getLandmark(FaceLandmark.MOUTH_RIGHT)?.position)
         val mouthBottom = rotatePoint(face.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position)
+            ?: contourCenter(FaceContour.LOWER_LIP_BOTTOM)
         val leftCheek = rotatePoint(face.getLandmark(FaceLandmark.LEFT_CHEEK)?.position)
         val rightCheek = rotatePoint(face.getLandmark(FaceLandmark.RIGHT_CHEEK)?.position)
 
-        fun dist(a: android.graphics.PointF?, b: android.graphics.PointF?): Float {
-            if (a == null || b == null) return 0f
-            return hypot((a.x - b.x).toDouble(), (a.y - b.y).toDouble()).toFloat() / scale
-        }
-
-        fun horizSpan(a: android.graphics.PointF?, b: android.graphics.PointF?): Float {
-            if (a == null || b == null) return 0f
-            return (abs(a.x - b.x) * yawComp) / scale
-        }
-
-        val rawInterEye = dist(leftEye, rightEye)
-        val interEye = max(0.10f, if (rawInterEye > 0.05f) rawInterEye * yawComp else 0.34f)
-        val mouthW = horizSpan(mouthLeft, mouthRight)
-        val eyeToNose = (dist(leftEye, nose) + dist(rightEye, nose)) * 0.5f
-        val noseToMouth = dist(nose, mouthBottom)
-        val cheekW = horizSpan(leftCheek, rightCheek)
-        val eyeToMouth = (dist(leftEye, mouthLeft) + dist(rightEye, mouthRight)) * 0.5f
         val eyeMid = if (leftEye != null && rightEye != null) {
             android.graphics.PointF((leftEye.x + rightEye.x) * 0.5f, (leftEye.y + rightEye.y) * 0.5f)
         } else null
-        val eyeMidToNose = dist(eyeMid, nose)
-        val eyeMidToMouth = dist(eyeMid, mouthBottom)
 
-        val contourPts = face.getContour(FaceContour.FACE)?.points?.mapNotNull { rotatePoint(it) }
-        val chinY = contourPts?.maxOfOrNull { it.y }
-        val mouthToChin = if (chinY != null && mouthBottom != null) {
-            ((chinY - mouthBottom.y) / scale).coerceIn(0f, 0.6f)
-        } else 0.16f
-        val jawRatio = if (contourPts != null && contourPts.size >= 16) {
-            val sortedY = contourPts.sortedBy { it.y }
-            val midBand = sortedY.subList(sortedY.size / 3, (sortedY.size * 2) / 3)
-            val lowBand = sortedY.subList((sortedY.size * 2) / 3, sortedY.size)
-            val wMid = (midBand.maxOf { it.x } - midBand.minOf { it.x }).coerceAtLeast(1f)
-            val wLow = (lowBand.maxOf { it.x } - lowBand.minOf { it.x }).coerceAtLeast(1f)
-            (wLow / wMid).coerceIn(0.45f, 1.15f)
-        } else 0.78f
+        val rawInterEyePx = if (leftEye != null && rightEye != null) {
+            hypot((rightEye.x - leftEye.x).toDouble(), (rightEye.y - leftEye.y).toDouble()).toFloat()
+        } else 0f
+        val eyeSpanPx = max(8f, if (rawInterEyePx > 4f) rawInterEyePx * yawComp else boxW * 0.36f)
+        val faceVerticalSpanPx = if (eyeMid != null && mouthBottom != null) {
+            max(10f, abs(mouthBottom.y - eyeMid.y))
+        } else {
+            boxH * 0.48f
+        }
 
+        fun distNorm(a: android.graphics.PointF?, b: android.graphics.PointF?): Float {
+            if (a == null || b == null) return 0f
+            val dx = (a.x - b.x) * yawComp
+            val dy = a.y - b.y
+            return hypot(dx.toDouble(), dy.toDouble()).toFloat() / eyeSpanPx
+        }
+
+        fun horizSpanNorm(a: android.graphics.PointF?, b: android.graphics.PointF?): Float {
+            if (a == null || b == null) return 0f
+            return (abs(a.x - b.x) * yawComp) / eyeSpanPx
+        }
+
+        val leftEyePts = face.getContour(FaceContour.LEFT_EYE)?.points?.mapNotNull { rotatePoint(it) }.orEmpty()
+        val rightEyePts = face.getContour(FaceContour.RIGHT_EYE)?.points?.mapNotNull { rotatePoint(it) }.orEmpty()
+        val leftBrowPts = face.getContour(FaceContour.LEFT_EYEBROW_TOP)?.points?.mapNotNull { rotatePoint(it) }.orEmpty()
+        val rightBrowPts = face.getContour(FaceContour.RIGHT_EYEBROW_TOP)?.points?.mapNotNull { rotatePoint(it) }.orEmpty()
+        val noseBottomPts = face.getContour(FaceContour.NOSE_BOTTOM)?.points?.mapNotNull { rotatePoint(it) }.orEmpty()
+        val upperLipTop = face.getContour(FaceContour.UPPER_LIP_TOP)?.points?.mapNotNull { rotatePoint(it) }.orEmpty()
+        val lowerLipBot = face.getContour(FaceContour.LOWER_LIP_BOTTOM)?.points?.mapNotNull { rotatePoint(it) }.orEmpty()
+        val faceOvalPts = face.getContour(FaceContour.FACE)?.points?.mapNotNull { rotatePoint(it) }.orEmpty()
+
+        fun contourSpanX(pts: List<android.graphics.PointF>): Float =
+            if (pts.size < 2) 0f else ((pts.maxOf { it.x } - pts.minOf { it.x }) * yawComp) / eyeSpanPx
+
+        fun contourSpanY(pts: List<android.graphics.PointF>): Float =
+            if (pts.size < 2) 0f else (pts.maxOf { it.y } - pts.minOf { it.y }) / eyeSpanPx
+
+        val eyeAspect = run {
+            val lAsp = if (leftEyePts.size >= 4) contourSpanY(leftEyePts) / contourSpanX(leftEyePts).coerceAtLeast(0.1f) else 0.34f
+            val rAsp = if (rightEyePts.size >= 4) contourSpanY(rightEyePts) / contourSpanX(rightEyePts).coerceAtLeast(0.1f) else 0.34f
+            (lAsp + rAsp) * 0.5f
+        }
+        val eyeWidthRatio = run {
+            val lW = if (leftEyePts.size >= 4) contourSpanX(leftEyePts) else 0.32f
+            val rW = if (rightEyePts.size >= 4) contourSpanX(rightEyePts) else 0.32f
+            (lW + rW) * 0.5f
+        }
+        val browHeight = run {
+            val lB = if (leftBrowPts.isNotEmpty() && leftEye != null) (leftEye.y - leftBrowPts.minOf { it.y }) / eyeSpanPx else 0.25f
+            val rB = if (rightBrowPts.isNotEmpty() && rightEye != null) (rightEye.y - rightBrowPts.minOf { it.y }) / eyeSpanPx else 0.25f
+            (lB + rB) * 0.5f
+        }
+        val browInnerGap = if (leftBrowPts.isNotEmpty() && rightBrowPts.isNotEmpty()) {
+            (abs(rightBrowPts.minOf { it.x } - leftBrowPts.maxOf { it.x }) * yawComp) / eyeSpanPx
+        } else 0.42f
+
+        val noseWidth = if (noseBottomPts.size >= 2) contourSpanX(noseBottomPts) else 0.55f
+        val noseToLip = if (nose != null && upperLipTop.isNotEmpty()) {
+            abs(upperLipTop.minOf { it.y } - nose.y) / eyeSpanPx
+        } else 0.26f
+        val lipThickness = if (upperLipTop.isNotEmpty() && lowerLipBot.isNotEmpty()) {
+            abs(lowerLipBot.maxOf { it.y } - upperLipTop.minOf { it.y }) / eyeSpanPx
+        } else 0.32f
+
+        val mouthW = horizSpanNorm(mouthLeft, mouthRight).takeIf { it > 0.1f } ?: contourSpanX(upperLipTop).takeIf { it > 0.1f } ?: 0.95f
+        val cheekW = horizSpanNorm(leftCheek, rightCheek).takeIf { it > 0.1f } ?: 1.48f
+        val eyeToNose = (distNorm(leftEye, nose) + distNorm(rightEye, nose)) * 0.5f
+        val noseToMouth = distNorm(nose, mouthBottom)
+        val eyeToMouth = (distNorm(leftEye, mouthLeft) + distNorm(rightEye, mouthRight)) * 0.5f
+        val vertToEyeRatio = (faceVerticalSpanPx / eyeSpanPx).coerceIn(0.65f, 1.75f)
         val aspect = ((boxW * yawComp) / boxH).coerceIn(0.50f, 1.45f)
 
-        // 12 pose-compensated geometric ratios
-        val geom = floatArrayOf(
-            (aspect - 0.80f) * 2.1f,
-            (interEye - 0.35f) * 2.8f,
-            ((mouthW / interEye) - 1.05f) * 1.9f,
-            ((eyeToNose / interEye) - 0.78f) * 1.9f,
-            ((noseToMouth / interEye) - 0.54f) * 1.9f,
-            ((cheekW / interEye) - 1.50f) * 1.6f,
-            ((eyeToMouth / interEye) - 1.20f) * 1.6f,
-            ((eyeMidToNose / interEye) - 0.62f) * 1.8f,
-            ((eyeMidToMouth / interEye) - 1.12f) * 1.7f,
-            ((mouthToChin / interEye) - 0.45f) * 1.6f,
-            (jawRatio - 0.78f) * 2.2f,
-            ((abs(dist(leftEye, nose) - dist(rightEye, nose)) / interEye) - 0.06f) * 0.9f
-        )
-
-        // Upright-aligned inner-face sampling anchor (eye-anchored when available, else box center)
-        val anchorCx = eyeMid?.x ?: cx
-        val anchorCy = if (eyeMid != null && mouthBottom != null) {
-            (eyeMid.y * 0.42f + mouthBottom.y * 0.58f)
-        } else {
-            box.top + boxH * 0.52f
+        // 8-band vertical facial contour width profile (cheekbone -> jaw -> chin shape)
+        val faceProfileBands = FloatArray(8)
+        var chinToMouthRatio = 0.45f
+        if (faceOvalPts.size >= 16) {
+            val minY = faceOvalPts.minOf { it.y }
+            val maxY = faceOvalPts.maxOf { it.y }
+            val ovalH = (maxY - minY).coerceAtLeast(10f)
+            if (mouthBottom != null) {
+                chinToMouthRatio = ((maxY - mouthBottom.y) / eyeSpanPx).coerceIn(0.15f, 0.85f)
+            }
+            for (b in 0 until 8) {
+                val bandLo = minY + (b / 8f) * ovalH
+                val bandHi = minY + ((b + 1) / 8f) * ovalH
+                val pts = faceOvalPts.filter { it.y in bandLo..bandHi }
+                val bandW = if (pts.size >= 2) {
+                    ((pts.maxOf { it.x } - pts.minOf { it.x }) * yawComp) / eyeSpanPx
+                } else {
+                    1.65f - abs(b - 3.5f) * 0.18f
+                }
+                val expected = 1.75f - abs(b - 3.2f) * 0.16f
+                faceProfileBands[b] = (bandW - expected) * 1.6f
+            }
         }
-        val patchHalfW = if (rawInterEye > 0.06f) (rawInterEye * scale * 0.95f) else boxW * 0.34f
-        val patchHalfH = if (rawInterEye > 0.06f) (rawInterEye * scale * 1.12f) else boxH * 0.38f
 
-        // Rotate back into source bitmap coords by +rollRad
+        val geom = FloatArray(GEOM_DIM)
+        geom[0] = (aspect - 0.80f) * 2.2f
+        geom[1] = (vertToEyeRatio - 1.12f) * 2.8f
+        geom[2] = (mouthW - 0.98f) * 2.1f
+        geom[3] = (cheekW - 1.48f) * 1.9f
+        geom[4] = (eyeToNose - 0.78f) * 2.2f
+        geom[5] = (noseToMouth - 0.54f) * 2.2f
+        geom[6] = (eyeToMouth - 1.22f) * 2.0f
+        geom[7] = (chinToMouthRatio - 0.45f) * 2.2f
+        geom[8] = (noseWidth - 0.54f) * 2.4f
+        geom[9] = (noseToLip - 0.25f) * 2.6f
+        geom[10] = (lipThickness - 0.30f) * 2.2f
+        geom[11] = (eyeAspect - 0.34f) * 2.8f
+        geom[12] = (eyeWidthRatio - 0.33f) * 2.8f
+        geom[13] = (browHeight - 0.26f) * 2.4f
+        geom[14] = (browInnerGap - 0.42f) * 2.2f
+        geom[15] = ((eyeMid?.let { (box.bottom - it.y) / eyeSpanPx } ?: 1.55f) - 1.55f) * 1.6f
+        for (b in 0 until 8) {
+            geom[16 + b] = faceProfileBands[b]
+        }
+
+        // Part B (24..63, 40 dims): True Eye-Aligned, Face-Mask-Clipped Local-Contrast Texture
+        // Rotate eyeMid/anchor back to bitmap coordinates (+rollRad)
         val invCos = cosRoll
         val invSin = -sinRoll
+        val anchorRotX = eyeMid?.x ?: cx
+        val anchorRotY = if (eyeMid != null && mouthBottom != null) {
+            eyeMid.y * 0.52f + mouthBottom.y * 0.48f
+        } else {
+            box.top + boxH * 0.48f
+        }
+        val dxA = anchorRotX - cx
+        val dyA = anchorRotY - cy
+        val bmpAnchorX = cx + dxA * invCos - dyA * invSin
+        val bmpAnchorY = cy + dxA * invSin + dyA * invCos
+
+        // Elliptical face-mask crop strictly inside facial skin/features (no hair/background)
+        val halfW = if (rawInterEyePx > 4f) rawInterEyePx * 1.05f else boxW * 0.36f
+        val halfH = faceVerticalSpanPx * 1.15f
         val bmpW = bitmap.width.coerceAtLeast(1)
         val bmpH = bitmap.height.coerceAtLeast(1)
 
-        // 5x5 block-averaged (3x3 subsamples per cell) luma + chroma inside aligned inner face
-        val lumaGrid = FloatArray(25)
-        var rbSum = 0f
-        var gBiasSum = 0f
-        var lumaMean = 0f
+        val gridN = 16
+        val luma = Array(gridN) { FloatArray(gridN) }
+        val rbDiff = Array(gridN) { FloatArray(gridN) }
+        val gbDiff = Array(gridN) { FloatArray(gridN) }
+        val maskValid = Array(gridN) { BooleanArray(gridN) }
 
-        for (gy in 0 until 5) {
-            val nyCenter = -1f + ((gy + 0.5f) / 5f) * 2f
-            for (gx in 0 until 5) {
-                val nxCenter = -1f + ((gx + 0.5f) / 5f) * 2f
-                var cellLuma = 0f
-                var cellRb = 0f
-                var cellGb = 0f
-                for (sy in -1..1) {
-                    for (sx in -1..1) {
-                        val lx = (nxCenter + sx * 0.11f) * patchHalfW
-                        val ly = (nyCenter + sy * 0.11f) * patchHalfH
-                        val bx = (anchorCx + lx * invCos - ly * invSin).roundToInt().coerceIn(0, bmpW - 1)
-                        val by = (anchorCy + lx * invSin + ly * invCos).roundToInt().coerceIn(0, bmpH - 1)
-                        val px = bitmap.getPixel(bx, by)
-                        val r = ((px shr 16) and 0xFF) / 255f
-                        val g = ((px shr 8) and 0xFF) / 255f
-                        val b = (px and 0xFF) / 255f
-                        cellLuma += 0.299f * r + 0.587f * g + 0.114f * b
-                        cellRb += (r - b)
-                        cellGb += (g - 0.5f * (r + b))
+        for (gy in 0 until gridN) {
+            val v = -1f + ((gy + 0.5f) / gridN) * 2f
+            for (gx in 0 until gridN) {
+                val u = -1f + ((gx + 0.5f) / gridN) * 2f
+                // Strict elliptical face mask clip (top cheeks/brows to chin, ignoring corners/background)
+                val ellip = (u * u) / 0.96f + ((v - 0.04f) * (v - 0.04f)) / 1.04f
+                if (ellip > 1.0f) continue
+                maskValid[gy][gx] = true
+
+                val lx = u * halfW
+                val ly = v * halfH
+                val bx = (bmpAnchorX + lx * invCos - ly * invSin).roundToInt().coerceIn(0, bmpW - 1)
+                val by = (bmpAnchorY + lx * invSin + ly * invCos).roundToInt().coerceIn(0, bmpH - 1)
+                val px = bitmap.getPixel(bx, by)
+                val r = ((px shr 16) and 0xFF) / 255f
+                val g = ((px shr 8) and 0xFF) / 255f
+                val b = (px and 0xFF) / 255f
+                luma[gy][gx] = sqrt((0.299f * r + 0.587f * g + 0.114f * b).toDouble()).toFloat() // gamma compression
+                rbDiff[gy][gx] = r - b
+                gbDiff[gy][gx] = g - 0.5f * (r + b)
+            }
+        }
+
+        // Local 5x5 difference-of-box illumination normalization inside face mask (kills side-shadows!)
+        val normLuma = Array(gridN) { FloatArray(gridN) }
+        for (gy in 0 until gridN) {
+            for (gx in 0 until gridN) {
+                if (!maskValid[gy][gx]) continue
+                var sum = 0f
+                var cnt = 0
+                for (dy in -2..2) {
+                    val ny = gy + dy
+                    if (ny !in 0 until gridN) continue
+                    for (dx in -2..2) {
+                        val nx = gx + dx
+                        if (nx in 0 until gridN && maskValid[ny][nx]) {
+                            sum += luma[ny][nx]
+                            cnt++
+                        }
                     }
                 }
-                val avgL = cellLuma / 9f
-                lumaGrid[gy * 5 + gx] = avgL
-                lumaMean += avgL
-                rbSum += cellRb / 9f
-                gBiasSum += cellGb / 9f
+                val localMean = if (cnt > 0) sum / cnt else luma[gy][gx]
+                normLuma[gy][gx] = (luma[gy][gx] - localMean).coerceIn(-0.35f, 0.35f)
             }
         }
-        lumaMean /= 25f
-        var lumaVar = 0f
-        for (i in 0 until 25) {
-            val d = lumaGrid[i] - lumaMean
-            lumaVar += d * d
-        }
-        val lumaStd = sqrt((lumaVar / 25f).toDouble()).toFloat().coerceAtLeast(0.03f)
 
-        // 25 zero-mean, contrast-normalized appearance cells
-        val patchNorm = FloatArray(25) { i ->
-            ((lumaGrid[i] - lumaMean) / lumaStd).coerceIn(-3f, 3f) * 0.68f
+        // Aggregate into 4x4 face-masked blocks:
+        // 16 local-contrast luma means + 16 oriented edge gradient pairs (horiz/vert) + 8 chroma offsets = 40 dims
+        val tex = FloatArray(SIGNATURE_DIM - GEOM_DIM)
+        var tPos = 0
+        val chromaMeanRb = run {
+            var s = 0f
+            var c = 0
+            for (y in 0 until gridN) for (x in 0 until gridN) if (maskValid[y][x]) { s += rbDiff[y][x]; c++ }
+            if (c > 0) s / c else 0f
+        }
+        val chromaMeanGb = run {
+            var s = 0f
+            var c = 0
+            for (y in 0 until gridN) for (x in 0 until gridN) if (maskValid[y][x]) { s += gbDiff[y][x]; c++ }
+            if (c > 0) s / c else 0f
         }
 
-        // 3x3 spatial gradient magnitude over inner 5x5 grid (9 dims: brows, glasses, beard, nose bridge)
-        val grad = FloatArray(9)
-        var gradMean = 0f
-        for (gy in 1..3) {
-            for (gx in 1..3) {
-                val dx = abs(lumaGrid[gy * 5 + (gx + 1)] - lumaGrid[gy * 5 + (gx - 1)])
-                val dy = abs(lumaGrid[(gy + 1) * 5 + gx] - lumaGrid[(gy - 1) * 5 + gx])
-                val mag = (dx + dy) / lumaStd
-                val idx = (gy - 1) * 3 + (gx - 1)
-                grad[idx] = mag
-                gradMean += mag
+        val edgeEnergyH = FloatArray(16)
+        val quadRb = FloatArray(4)
+        val quadGb = FloatArray(4)
+        val quadCnt = IntArray(4)
+
+        for (by in 0 until 4) {
+            for (bx in 0 until 4) {
+                var sumL = 0f
+                var sumGx = 0f
+                var sumGy = 0f
+                var cnt = 0
+                val qIdx = (by / 2) * 2 + (bx / 2)
+                for (sy in 0 until 4) {
+                    val py = by * 4 + sy
+                    for (sx in 0 until 4) {
+                        val px = bx * 4 + sx
+                        if (!maskValid[py][px]) continue
+                        sumL += normLuma[py][px]
+                        val rx = (px + 1).coerceAtMost(gridN - 1)
+                        val lx = (px - 1).coerceAtLeast(0)
+                        val dyP = (py + 1).coerceAtMost(gridN - 1)
+                        val uyP = (py - 1).coerceAtLeast(0)
+                        if (maskValid[py][rx] && maskValid[py][lx]) {
+                            sumGx += abs(normLuma[py][rx] - normLuma[py][lx])
+                        }
+                        if (maskValid[dyP][px] && maskValid[uyP][px]) {
+                            sumGy += abs(normLuma[dyP][px] - normLuma[uyP][px])
+                        }
+                        quadRb[qIdx] += (rbDiff[py][px] - chromaMeanRb)
+                        quadGb[qIdx] += (gbDiff[py][px] - chromaMeanGb)
+                        quadCnt[qIdx]++
+                        cnt++
+                    }
+                }
+                val bIdx = by * 4 + bx
+                tex[tPos++] = if (cnt > 0) (sumL / cnt) * 14f else 0f
+                edgeEnergyH[bIdx] = if (cnt > 0) ((sumGx - sumGy) / cnt) * 9f else 0f
             }
         }
-        gradMean /= 9f
-        for (i in 0 until 9) {
-            grad[i] = ((grad[i] - gradMean) * 0.9f).coerceIn(-2.5f, 2.5f)
+        for (i in 0 until 16) tex[tPos++] = edgeEnergyH[i]
+        for (q in 0 until 4) {
+            val c = quadCnt[q].coerceAtLeast(1)
+            tex[tPos++] = (quadRb[q] / c) * 6f
+            tex[tPos++] = (quadGb[q] / c) * 6f
         }
 
-        // 2 coarse facial chroma contrast features
-        val chroma = floatArrayOf(
-            ((rbSum / 25f) - 0.14f) * 2.2f,
-            ((gBiasSum / 25f) + 0.02f) * 2.2f
-        )
-
-        val vec = FloatArray(SIGNATURE_DIM)
-        var pos = 0
-        geom.forEach { vec[pos++] = it }
-        patchNorm.forEach { vec[pos++] = it }
-        grad.forEach { vec[pos++] = it }
-        chroma.forEach { vec[pos++] = it }
-        return normalizeL2(vec)
+        val combined = FloatArray(SIGNATURE_DIM)
+        for (i in 0 until GEOM_DIM) combined[i] = geom[i]
+        for (i in 0 until (SIGNATURE_DIM - GEOM_DIM)) combined[GEOM_DIM + i] = tex[i]
+        return normalizeL2(combined)
     }
 }

@@ -193,7 +193,8 @@ data class FaceAngleRecord(
     val createdAtMs: Long,
     val yawDeg: Int = 0,
     val pitchDeg: Int = 0,
-    val rollDeg: Int = 0
+    val rollDeg: Int = 0,
+    val signature: List<Float> = emptyList()
 )
 
 @Immutable
@@ -204,6 +205,7 @@ data class AutoFaceBubble(
     val anchorMediaId: String?,
     val thumbPath: String?,
     val signature: List<Float>,
+    val refSignatures: List<List<Float>> = emptyList(),
     val mediaIds: Set<String>,
     val photoCount: Int
 )
