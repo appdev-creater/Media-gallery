@@ -47,6 +47,10 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    androidResources {
+        noCompress += listOf("tflite")
+    }
 }
 
 dependencies {
@@ -71,4 +75,23 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.5.1")
 
     implementation("com.google.mlkit:face-detection:16.1.7")
+    implementation("org.tensorflow:tensorflow-lite:2.16.1")
+}
+
+tasks.register("ensureFaceNetModel") {
+    val modelUrl = "https://raw.githubusercontent.com/shubham0204/FaceRecognition_With_FaceNet_Android/master/app/src/main/assets/facenet_512.tflite"
+    val targetFile = file("src/main/assets/facenet_512.tflite")
+    outputs.file(targetFile)
+    doLast {
+        if (!targetFile.exists() || targetFile.length() < 10_000_000L) {
+            targetFile.parentFile.mkdirs()
+            java.net.URL(modelUrl).openStream().use { input ->
+                targetFile.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn("ensureFaceNetModel")
 }

@@ -179,6 +179,20 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (face.signature.size != sigDim) continue
                 if (item.detectedFaces.size > 1 && face.boundingBox.width < 36) continue
                 val simToTarget = FaceDetectorNative.maxFaceSimilarity(face.signature, targetBank)
+                val centroidSim = if (selectedBubble.signature.size == sigDim) {
+                    FaceDetectorNative.faceSimilarity(face.signature, selectedBubble.signature)
+                } else simToTarget
+                if (centroidSim < FaceDetectorNative.CENTROID_FLOOR_THRESHOLD) continue
+
+                // Skip faces that strongly belong to a different person's cluster
+                val belongsElsewhere = validBubbles.any { other ->
+                    other.clusterId != selectedBubble.clusterId &&
+                        other.linkedProfileId != selectedBubble.linkedProfileId &&
+                        FaceDetectorNative.faceSimilarity(face.signature, other.signature) >=
+                        maxOf(FaceDetectorNative.CLUSTER_SIM_THRESHOLD, simToTarget + 0.08f)
+                }
+                if (belongsElsewhere) continue
+
                 // Uncertain zone where AI cannot confidently confirm alone -> let user compare like Google Photos
                 if (simToTarget in FaceDetectorNative.COMPARE_MIN_THRESHOLD..FaceDetectorNative.COMPARE_MAX_THRESHOLD) {
                     val thumb = File(thumbDir, "${item.id}_${face.id}.jpg")
@@ -273,28 +287,28 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 if (item.kind != MediaKind.PHOTO) return@filter false
                 if (targetRejectedIds.contains(item.id)) return@filter false
                 val linkedDirect = targetSourceIds.contains(item.id)
-                val matchedByFace = targetBank.isNotEmpty() && item.detectedFaces.any { face ->
-                    if (face.signature.size != sigDim) return@any false
-                    val simToTarget = FaceDetectorNative.maxFaceSimilarity(face.signature, targetBank)
-                    if (simToTarget < FaceDetectorNative.MATCH_SIM_THRESHOLD) return@any false
-                    if (simToTarget >= 0.84f) return@any true
-                    // Voronoi nearest-cluster guard: ensure this face doesn't clearly belong to a different person
-                    var bestOtherCluster: AutoFaceBubble? = null
-                    var bestOtherSim = 0f
-                    for (cl in validClusterCentroids) {
-                        val clBank = cl.refSignatures.ifEmpty { listOf(cl.signature) }
-                        val s = FaceDetectorNative.maxFaceSimilarity(face.signature, clBank)
-                        if (s > bestOtherSim) {
-                            bestOtherSim = s
-                            bestOtherCluster = cl
+                if (selectedBubble != null) {
+                    // Use the exact bubble cluster + user-confirmed set so bubble count & grid never disagree
+                    if (!linkedDirect) return@filter false
+                } else {
+                    val matchedByFace = targetBank.isNotEmpty() && item.detectedFaces.any { face ->
+                        if (face.signature.size != sigDim) return@any false
+                        val simToTarget = FaceDetectorNative.maxFaceSimilarity(face.signature, targetBank)
+                        if (simToTarget < FaceDetectorNative.CLUSTER_SIM_THRESHOLD) return@any false
+                        var bestOtherCluster: AutoFaceBubble? = null
+                        var bestOtherSim = 0f
+                        for (cl in validClusterCentroids) {
+                            val clBank = cl.refSignatures.ifEmpty { listOf(cl.signature) }
+                            val s = FaceDetectorNative.maxFaceSimilarity(face.signature, clBank)
+                            if (s > bestOtherSim) {
+                                bestOtherSim = s
+                                bestOtherCluster = cl
+                            }
                         }
+                        bestOtherCluster == null || bestOtherSim - simToTarget < 0.02f
                     }
-                    bestOtherCluster == null ||
-                        bestOtherCluster.clusterId == selectedBubble?.clusterId ||
-                        bestOtherCluster.linkedProfileId == selectedBubble?.linkedProfileId ||
-                        bestOtherSim - simToTarget < 0.025f
+                    if (!linkedDirect && !matchedByFace) return@filter false
                 }
-                if (!linkedDirect && !matchedByFace) return@filter false
             }
 
             val folderOk = when {
@@ -399,7 +413,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             _rawMedia.value = scanned
             _isLoadingMedia.value = false
             if (perms.hasAnyVisual && scanned.isNotEmpty()) {
-                scanGalleryFaces(maxPhotos = 180, silent = true)
+                scanGalleryFaces(maxPhotos = 400, silent = true)
             }
         }
     }
@@ -778,9 +792,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 centroidWeight += weight
                 signature = FaceDetectorNative.normalizeL2(centroidSum)
-                if (addToBank && refSignatures.size < 8) {
+                val maxBank = if (linkedProfileId != null) 10 else 4
+                if (addToBank && refSignatures.size < maxBank) {
                     val alreadyCovered = refSignatures.any {
-                        FaceDetectorNative.faceSimilarity(it, sig) >= 0.94f
+                        FaceDetectorNative.faceSimilarity(it, sig) >= 0.92f
                     }
                     if (!alreadyCovered) {
                         refSignatures.add(sig)
@@ -790,6 +805,9 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
 
             fun similarityTo(faceSig: List<Float>): Float {
                 val centroidSim = FaceDetectorNative.faceSimilarity(faceSig, signature)
+                if (signature.size == sigDim && centroidSim < FaceDetectorNative.CENTROID_FLOOR_THRESHOLD) {
+                    return centroidSim
+                }
                 val bankSim = FaceDetectorNative.maxFaceSimilarity(faceSig, refSignatures)
                 return maxOf(centroidSim, bankSim)
             }
@@ -932,7 +950,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             val isSingleFace = item.detectedFaces.size == 1
             for (face in item.detectedFaces) {
                 if (face.signature.size != sigDim) continue
-                if (!isSingleFace && face.boundingBox.width < 42) continue
+                if (!isSingleFace && face.boundingBox.width < 38) continue
                 val isFrontal = kotlin.math.abs(face.yawDeg) <= 26 && kotlin.math.abs(face.pitchDeg) <= 22
                 val frontScore = (100 - kotlin.math.abs(face.yawDeg) - kotlin.math.abs(face.pitchDeg)) +
                     if (isSingleFace) 40 else 0
@@ -943,7 +961,16 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val orderedSamples = allSamples.filter { it.isFrontal } + allSamples.filter { !it.isFrontal }
+        // Seed clearest solo frontal faces first, then frontal group faces, then angled poses
+        val orderedSamples = allSamples
+            .filter { it.isFrontal && it.isSingleFace }
+            .sortedByDescending { it.face.boundingBox.width } +
+            allSamples
+                .filter { it.isFrontal && !it.isSingleFace }
+                .sortedByDescending { it.face.boundingBox.width } +
+            allSamples
+                .filter { !it.isFrontal }
+                .sortedByDescending { it.face.boundingBox.width }
         var unnamedIndex = 1
 
         for (sample in orderedSamples) {
@@ -992,8 +1019,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             if (matchedCluster != null) {
                 matchedCluster.mediaIds.add(item.id)
                 if (matchedCluster.anchorMediaId == null) matchedCluster.anchorMediaId = item.id
-                // Update centroid & multi-angle ref bank carefully so clusters handle different angles without drifting
-                if ((sample.isFrontal && bestScored.second >= 0.78f) || (confirmedCluster == matchedCluster && sample.isSingleFace)) {
+                // Update centroid & multi-angle ref bank only with high-confidence frontal shots so clusters never drift across ages/people
+                if ((sample.isFrontal && bestScored.second >= 0.68f) || (confirmedCluster == matchedCluster && sample.isSingleFace)) {
                     matchedCluster.addCentroidSample(
                         face.signature,
                         if (sample.isSingleFace) 1.5f else 1.0f,
