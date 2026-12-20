@@ -135,6 +135,12 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
   const [scrubActive, setScrubActive] = useState(false);
   const [scrubLabel, setScrubLabel] = useState("");
 
+  const gridContainerRef = useRef<HTMLDivElement>(null);
+  const selectedIdsRef = useRef<string[]>(selectedIds);
+  selectedIdsRef.current = selectedIds;
+  const selectionModeRef = useRef<boolean>(selectionMode);
+  selectionModeRef.current = selectionMode;
+  const visibleItemsRef = useRef<MediaItem[]>(media);
   const longPressTimerRef = useRef<number | null>(null);
   const dragSelectRef = useRef<{
     active: boolean;
@@ -142,14 +148,18 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
     startX: number;
     startY: number;
     mode: "add" | "remove";
-    visited: Set<string>;
+    anchorIdx: number;
+    lastIdx: number;
+    snapshot: Set<string>;
   }>({
     active: false,
     suppressClickUntil: 0,
     startX: 0,
     startY: 0,
     mode: "add",
-    visited: new Set(),
+    anchorIdx: -1,
+    lastIdx: -1,
+    snapshot: new Set(),
   });
   const gridPinchRef = useRef<{ dist: number; cooldownUntil: number } | null>(null);
   const pinchBadgeTimerRef = useRef<number | null>(null);
@@ -199,6 +209,8 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
 
     return list;
   }, [filter, folders, media]);
+
+  visibleItemsRef.current = visibleItems;
 
   const groupedSections = useMemo(() => {
     if (filter.sortBy !== "newest" && filter.sortBy !== "oldest") {
@@ -387,16 +399,36 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
     }
   };
 
-  const applyDragSelectItem = (id: string) => {
-    const st = dragSelectRef.current;
-    if (st.visited.has(id)) return;
-    st.visited.add(id);
-    setSelectedIds((prev) => {
-      if (st.mode === "add") {
-        return prev.includes(id) ? prev : [...prev, id];
+  // Non-passive touchmove guard while drag-selecting so mobile browser doesn't scroll or cancel drag
+  useEffect(() => {
+    const el = gridContainerRef.current;
+    if (!el || !dragSelecting) return;
+    const onNativeTouchMove = (e: TouchEvent) => {
+      if (dragSelectRef.current.active && e.touches.length === 1) {
+        e.preventDefault();
       }
-      return prev.filter((x) => x !== id);
-    });
+    };
+    el.addEventListener("touchmove", onNativeTouchMove, { passive: false });
+    return () => {
+      el.removeEventListener("touchmove", onNativeTouchMove);
+    };
+  }, [dragSelecting]);
+
+  const applyDragSelectRange = (anchorIdx: number, currentIdx: number) => {
+    const st = dragSelectRef.current;
+    const list = visibleItemsRef.current;
+    if (anchorIdx < 0 || currentIdx < 0 || anchorIdx >= list.length || currentIdx >= list.length) {
+      return;
+    }
+    const lo = Math.min(anchorIdx, currentIdx);
+    const hi = Math.max(anchorIdx, currentIdx);
+    const next = new Set(st.snapshot);
+    for (let i = lo; i <= hi; i++) {
+      const id = list[i].id;
+      if (st.mode === "add") next.add(id);
+      else next.delete(id);
+    }
+    setSelectedIds(Array.from(next));
   };
 
   const handleTileTouchStart = (e: React.TouchEvent, itemId: string) => {
@@ -409,22 +441,28 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
     dragSelectRef.current.startY = t.clientY;
     clearPendingLongPress();
 
-    const holdMs = selectionMode ? 220 : 350;
+    const holdMs = selectionModeRef.current ? 220 : 350;
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
-      const alreadySelected = selectedIds.includes(itemId);
-      const mode: "add" | "remove" = selectionMode && alreadySelected ? "remove" : "add";
+      const list = visibleItemsRef.current;
+      const anchorIdx = list.findIndex((x) => x.id === itemId);
+      if (anchorIdx < 0) return;
+      const currentSel = selectedIdsRef.current;
+      const alreadySelected = currentSel.includes(itemId);
+      const mode: "add" | "remove" = selectionModeRef.current && alreadySelected ? "remove" : "add";
       dragSelectRef.current = {
         active: true,
-        suppressClickUntil: Date.now() + 400,
+        suppressClickUntil: Date.now() + 450,
         startX: t.clientX,
         startY: t.clientY,
         mode,
-        visited: new Set(),
+        anchorIdx,
+        lastIdx: anchorIdx,
+        snapshot: new Set(currentSel),
       };
-      if (!selectionMode) setSelectionMode(true);
+      if (!selectionModeRef.current) setSelectionMode(true);
       setDragSelecting(true);
-      applyDragSelectItem(itemId);
+      applyDragSelectRange(anchorIdx, anchorIdx);
       if (typeof navigator !== "undefined" && "vibrate" in navigator) {
         try {
           navigator.vibrate(14);
@@ -433,6 +471,12 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
         }
       }
     }, holdMs);
+  };
+
+  const handleTileContextMenu = (e: React.MouseEvent) => {
+    if (dragSelectRef.current.active || Date.now() < dragSelectRef.current.suppressClickUntil) {
+      e.preventDefault();
+    }
   };
 
   const handleContainerTouchStart = (e: React.TouchEvent) => {
@@ -447,7 +491,7 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
   };
 
   const handleContainerTouchMove = (e: React.TouchEvent) => {
-    if (e.touches.length === 2 && gridPinchRef.current && viewMode === "grid") {
+    if (e.touches.length === 2 && gridPinchRef.current && viewMode === "grid" && !dragSelectRef.current.active) {
       const d = Math.hypot(
         e.touches[1].clientX - e.touches[0].clientX,
         e.touches[1].clientY - e.touches[0].clientY
@@ -496,7 +540,11 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
         ?.closest<HTMLElement>("[data-media-id]");
       const hitId = el?.dataset.mediaId;
       if (hitId) {
-        applyDragSelectItem(hitId);
+        const hitIdx = visibleItemsRef.current.findIndex((x) => x.id === hitId);
+        if (hitIdx >= 0 && hitIdx !== dragSelectRef.current.lastIdx) {
+          dragSelectRef.current.lastIdx = hitIdx;
+          applyDragSelectRange(dragSelectRef.current.anchorIdx, hitIdx);
+        }
       }
     }
   };
@@ -509,7 +557,9 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
       clearPendingLongPress();
       if (dragSelectRef.current.active) {
         dragSelectRef.current.active = false;
-        dragSelectRef.current.suppressClickUntil = Date.now() + 280;
+        dragSelectRef.current.anchorIdx = -1;
+        dragSelectRef.current.lastIdx = -1;
+        dragSelectRef.current.suppressClickUntil = Date.now() + 260;
         setDragSelecting(false);
       }
     }
@@ -1835,11 +1885,12 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
           {viewMode === "list" ? (
         /* Clean Native List View grouped by date */
         <div
+          ref={gridContainerRef}
           onTouchStart={handleContainerTouchStart}
           onTouchMove={handleContainerTouchMove}
           onTouchEnd={handleContainerTouchEnd}
           onTouchCancel={handleContainerTouchEnd}
-          className={`space-y-6 ${dragSelecting ? "touch-none select-none" : ""}`}
+          className={`space-y-6 select-none ${dragSelecting ? "touch-none" : ""}`}
         >
           {groupedSections.map((group, gi) => (
             <section key={group.label || gi}>
@@ -1862,6 +1913,7 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
                       key={item.id}
                       data-media-id={item.id}
                       onTouchStart={(e) => handleTileTouchStart(e, item.id)}
+                      onContextMenu={handleTileContextMenu}
                       className={`flex items-center gap-3 px-3 py-2.5 transition-colors sm:px-4 ${
                         isSelected
                           ? "bg-[#2563EB]/10"
@@ -1964,11 +2016,12 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
       ) : (
         /* Grid View: Borderless Native Android Tiles (Compact / Standard) or Editorial Cards */
         <div
+          ref={gridContainerRef}
           onTouchStart={handleContainerTouchStart}
           onTouchMove={handleContainerTouchMove}
           onTouchEnd={handleContainerTouchEnd}
           onTouchCancel={handleContainerTouchEnd}
-          className={`space-y-6 ${dragSelecting ? "touch-none select-none" : ""}`}
+          className={`space-y-6 select-none ${dragSelecting ? "touch-none" : ""}`}
         >
           {groupedSections.map((group, gi) => (
             <section key={group.label || gi}>
@@ -1987,6 +2040,7 @@ export const PhotosView: React.FC<PhotosViewProps> = ({
                       key={item.id}
                       data-media-id={item.id}
                       onTouchStart={(e) => handleTileTouchStart(e, item.id)}
+                      onContextMenu={handleTileContextMenu}
                       className={`group relative overflow-hidden transition-all ${
                         isTileMode
                           ? `rounded-sm sm:rounded-md bg-zinc-950 ${

@@ -1,5 +1,6 @@
 package com.kromavault.gallery.ui.screens
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -15,11 +16,13 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,6 +118,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -168,6 +172,8 @@ import com.kromavault.gallery.ui.theme.SapphireLight
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private enum class PhotosPopoverSection {
@@ -1098,13 +1104,27 @@ fun PhotosScreen(
                                             if (isSel) SapphireBlue.copy(alpha = 0.16f)
                                             else MaterialTheme.colorScheme.surfaceVariant
                                         )
-                                        .clickable {
-                                            when {
-                                                selectionMode -> toggleId(item.id)
-                                                activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
-                                                else -> onOpenViewer(item)
+                                        .combinedClickable(
+                                            onClick = {
+                                                when {
+                                                    selectionMode -> toggleId(item.id)
+                                                    activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
+                                                    else -> onOpenViewer(item)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                if (activeFaceRemoveKey == null) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    if (!selectionMode) {
+                                                        removeWrongMode = false
+                                                        selectionMode = true
+                                                    }
+                                                    if (!selectedIds.contains(item.id)) {
+                                                        selectedIds.add(item.id)
+                                                    }
+                                                }
                                             }
-                                        }
+                                        )
                                         .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -1162,17 +1182,88 @@ fun PhotosScreen(
                             }
                         }
                     } else {
-                        // 2-Finger Pinch Gesture + Long-Press Continuous Drag Multi-Select on Grid
+                        // 2-Finger Pinch Gesture + Long-Press Continuous Range Drag Multi-Select on Grid
+                        val density = LocalDensity.current
+                        val latestItems by rememberUpdatedState(items)
+                        val latestSelectionMode by rememberUpdatedState(selectionMode)
+                        val latestRemoveWrongMode by rememberUpdatedState(removeWrongMode)
+                        val latestGridDensity by rememberUpdatedState(gridDensity)
+                        val latestOnSetGridDensity by rememberUpdatedState(onSetGridDensity)
+
                         var pinchCooldownUntil by remember { mutableStateOf(0L) }
-                        var lastDragVisitedId by remember { mutableStateOf<String?>(null) }
+                        var isDragSelecting by remember { mutableStateOf(false) }
+                        var dragAnchorIndex by remember { mutableIntStateOf(-1) }
+                        var dragLastIndex by remember { mutableIntStateOf(-1) }
                         var dragSelectAddMode by remember { mutableStateOf(true) }
+                        var preDragSelectedSnapshot by remember { mutableStateOf<Set<String>>(emptySet()) }
+                        var dragPointerY by remember { mutableFloatStateOf(0f) }
+                        var gridViewportHeightPx by remember { mutableFloatStateOf(0f) }
+                        var suppressClickUntilMs by remember { mutableStateOf(0L) }
+
+                        val applyDragRange: (Int, Int) -> Unit = { anchorIdx, currentIdx ->
+                            val curItems = latestItems
+                            if (anchorIdx in curItems.indices && currentIdx in curItems.indices) {
+                                val lo = min(anchorIdx, currentIdx)
+                                val hi = max(anchorIdx, currentIdx)
+                                val nextSet = LinkedHashSet<String>(preDragSelectedSnapshot)
+                                if (dragSelectAddMode) {
+                                    for (idx in lo..hi) {
+                                        nextSet.add(curItems[idx].id)
+                                    }
+                                } else {
+                                    for (idx in lo..hi) {
+                                        nextSet.remove(curItems[idx].id)
+                                    }
+                                }
+                                selectedIds.clear()
+                                selectedIds.addAll(nextSet)
+                            }
+                        }
+
+                        // Auto-scroll smoothly when dragging near top or bottom edges of the grid
+                        val autoScrollZonePx = remember(density) { with(density) { 68.dp.toPx() } }
+                        val maxAutoScrollPx = remember(density) { with(density) { 18.dp.toPx() } }
+                        LaunchedEffect(isDragSelecting) {
+                            while (isDragSelecting) {
+                                val h = gridViewportHeightPx
+                                val y = dragPointerY
+                                val scrollDelta = when {
+                                    h <= 0f -> 0f
+                                    y < autoScrollZonePx -> {
+                                        val strength = ((autoScrollZonePx - y) / autoScrollZonePx).coerceIn(0f, 1f)
+                                        -maxAutoScrollPx * (0.25f + 0.75f * strength)
+                                    }
+                                    y > h - autoScrollZonePx -> {
+                                        val strength = ((y - (h - autoScrollZonePx)) / autoScrollZonePx).coerceIn(0f, 1f)
+                                        maxAutoScrollPx * (0.25f + 0.75f * strength)
+                                    }
+                                    else -> 0f
+                                }
+                                if (scrollDelta != 0f) {
+                                    gridState.scrollBy(scrollDelta)
+                                    val hitIdx = findGridItemIndexAt(
+                                        visibleItems = gridState.layoutInfo.visibleItemsInfo,
+                                        items = latestItems,
+                                        offset = Offset(
+                                            x = gridState.layoutInfo.viewportSize.width * 0.5f,
+                                            y = y.coerceIn(0f, h)
+                                        ),
+                                        beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
+                                        allowNearest = true
+                                    )
+                                    if (hitIdx >= 0 && hitIdx != dragLastIndex && dragAnchorIndex >= 0) {
+                                        dragLastIndex = hitIdx
+                                        applyDragRange(dragAnchorIndex, hitIdx)
+                                    }
+                                }
+                                delay(16L)
+                            }
+                        }
 
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(gridDensity.columns),
                             contentPadding = PaddingValues(
-                                start = 6.dp,
-                                end = 6.dp,
                                 top = 4.dp,
                                 bottom = if (selectionMode) 104.dp else 16.dp
                             ),
@@ -1180,8 +1271,10 @@ fun PhotosScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .fillMaxSize()
-                                // Non-consuming 2-finger pinch recognizer (preserves 1-finger scroll!)
-                                .pointerInput(gridDensity) {
+                                .padding(horizontal = 6.dp)
+                                .onSizeChanged { gridViewportHeightPx = it.height.toFloat() }
+                                // Non-consuming 2-finger pinch recognizer (yields while drag-selecting!)
+                                .pointerInput(Unit) {
                                     awaitEachGesture {
                                         awaitFirstDown(requireUnconsumed = false)
                                         var zoomAccum = 1f
@@ -1189,31 +1282,32 @@ fun PhotosScreen(
                                             val event = awaitPointerEvent()
                                             val pressed = event.changes.count { it.pressed }
                                             if (pressed == 0) break
-                                            if (pressed >= 2) {
+                                            if (!isDragSelecting && pressed >= 2) {
                                                 val z = event.calculateZoom()
                                                 zoomAccum *= z
-                                                val now = System.currentTimeMillis()
+                                                val now = SystemClock.uptimeMillis()
                                                 if (now > pinchCooldownUntil) {
+                                                    val curDensity = latestGridDensity
                                                     if (zoomAccum > 1.22f) {
-                                                        val target = when (gridDensity) {
+                                                        val target = when (curDensity) {
                                                             GridDensity.COMPACT_4 -> GridDensity.STANDARD_3
                                                             GridDensity.STANDARD_3 -> GridDensity.CARDS_2
                                                             GridDensity.CARDS_2 -> GridDensity.CARDS_2
                                                         }
-                                                        if (target != gridDensity) {
-                                                            onSetGridDensity(target)
+                                                        if (target != curDensity) {
+                                                            latestOnSetGridDensity(target)
                                                             densityBadgeText = "${target.label} Grid"
                                                         }
                                                         pinchCooldownUntil = now + 320L
                                                         zoomAccum = 1f
                                                     } else if (zoomAccum < 0.80f) {
-                                                        val target = when (gridDensity) {
+                                                        val target = when (curDensity) {
                                                             GridDensity.CARDS_2 -> GridDensity.STANDARD_3
                                                             GridDensity.STANDARD_3 -> GridDensity.COMPACT_4
                                                             GridDensity.COMPACT_4 -> GridDensity.COMPACT_4
                                                         }
-                                                        if (target != gridDensity) {
-                                                            onSetGridDensity(target)
+                                                        if (target != curDensity) {
+                                                            latestOnSetGridDensity(target)
                                                             densityBadgeText = "${target.label} Grid"
                                                         }
                                                         pinchCooldownUntil = now + 320L
@@ -1225,37 +1319,63 @@ fun PhotosScreen(
                                         }
                                     }
                                 }
-                                // Long-press + continuous finger drag selection across grid tiles
-                                .pointerInput(items, selectionMode) {
+                                // Long-press + continuous range drag selection (stable Unit key so state changes never cancel mid-drag!)
+                                .pointerInput(Unit) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = { startOffset ->
-                                            val hit = findGridItemAt(gridState.layoutInfo.visibleItemsInfo, items, startOffset)
-                                            if (hit != null) {
+                                            if (latestRemoveWrongMode) return@detectDragGesturesAfterLongPress
+                                            val curItems = latestItems
+                                            val hitIdx = findGridItemIndexAt(
+                                                visibleItems = gridState.layoutInfo.visibleItemsInfo,
+                                                items = curItems,
+                                                offset = startOffset,
+                                                beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
+                                                allowNearest = false
+                                            )
+                                            if (hitIdx >= 0) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                val already = selectedIds.contains(hit.id)
-                                                dragSelectAddMode = !(selectionMode && already)
-                                                if (!selectionMode) selectionMode = true
-                                                lastDragVisitedId = hit.id
-                                                if (dragSelectAddMode) {
-                                                    if (!selectedIds.contains(hit.id)) selectedIds.add(hit.id)
-                                                } else {
-                                                    selectedIds.remove(hit.id)
-                                                }
+                                                val hitItem = curItems[hitIdx]
+                                                val alreadySelected = selectedIds.contains(hitItem.id)
+                                                val addMode = !(latestSelectionMode && alreadySelected)
+                                                preDragSelectedSnapshot = selectedIds.toSet()
+                                                dragSelectAddMode = addMode
+                                                dragAnchorIndex = hitIdx
+                                                dragLastIndex = hitIdx
+                                                dragPointerY = startOffset.y
+                                                isDragSelecting = true
+                                                suppressClickUntilMs = SystemClock.uptimeMillis() + 300L
+                                                if (!latestSelectionMode) selectionMode = true
+                                                applyDragRange(hitIdx, hitIdx)
                                             }
                                         },
                                         onDrag = { change, _ ->
-                                            val hit = findGridItemAt(gridState.layoutInfo.visibleItemsInfo, items, change.position)
-                                            if (hit != null && hit.id != lastDragVisitedId) {
-                                                lastDragVisitedId = hit.id
-                                                if (dragSelectAddMode) {
-                                                    if (!selectedIds.contains(hit.id)) selectedIds.add(hit.id)
-                                                } else {
-                                                    selectedIds.remove(hit.id)
-                                                }
+                                            if (!isDragSelecting || dragAnchorIndex < 0) return@detectDragGesturesAfterLongPress
+                                            change.consume()
+                                            dragPointerY = change.position.y
+                                            val hitIdx = findGridItemIndexAt(
+                                                visibleItems = gridState.layoutInfo.visibleItemsInfo,
+                                                items = latestItems,
+                                                offset = change.position,
+                                                beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
+                                                allowNearest = true
+                                            )
+                                            if (hitIdx >= 0 && hitIdx != dragLastIndex) {
+                                                dragLastIndex = hitIdx
+                                                applyDragRange(dragAnchorIndex, hitIdx)
                                             }
                                         },
-                                        onDragEnd = { lastDragVisitedId = null },
-                                        onDragCancel = { lastDragVisitedId = null }
+                                        onDragEnd = {
+                                            isDragSelecting = false
+                                            dragAnchorIndex = -1
+                                            dragLastIndex = -1
+                                            suppressClickUntilMs = SystemClock.uptimeMillis() + 180L
+                                        },
+                                        onDragCancel = {
+                                            isDragSelecting = false
+                                            dragAnchorIndex = -1
+                                            dragLastIndex = -1
+                                            suppressClickUntilMs = SystemClock.uptimeMillis() + 180L
+                                        }
                                     )
                                 }
                         ) {
@@ -1303,6 +1423,7 @@ fun PhotosScreen(
                                             }
                                         )
                                         .clickable {
+                                            if (isDragSelecting || SystemClock.uptimeMillis() < suppressClickUntilMs) return@clickable
                                             when {
                                                 selectionMode -> toggleId(item.id)
                                                 activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
@@ -1357,8 +1478,8 @@ fun PhotosScreen(
                             }
                         }
 
-                        // Right-Edge Fast-Scroll Date Scrubber (>= 12 items)
-                        if (items.size >= 12) {
+                        // Right-Edge Fast-Scroll Date Scrubber (>= 12 items, hidden while selecting/dragging)
+                        if (items.size >= 12 && !selectionMode && !isDragSelecting) {
                             val headerOffset = if (showHighlightsHeader) 1 else 0
                             FastDateScrubber(
                                 items = items,
@@ -2511,6 +2632,8 @@ private fun FastDateScrubber(
 
     val visible = scrubbing || isScrolling
 
+    if (!visible) return
+
     Box(
         modifier = modifier
             .fillMaxHeight()
@@ -2836,19 +2959,47 @@ private fun HighlightsMemoryStrip(
     }
 }
 
-private fun findGridItemAt(
+private fun findGridItemIndexAt(
     visibleItems: List<androidx.compose.foundation.lazy.grid.LazyGridItemInfo>,
     items: List<MediaItem>,
-    offset: Offset
-): MediaItem? {
-    val hit = visibleItems.firstOrNull { info ->
+    offset: Offset,
+    beforeContentPaddingPx: Int,
+    allowNearest: Boolean
+): Int {
+    val adjustedY = offset.y - beforeContentPaddingPx.toFloat()
+    val directHit = visibleItems.firstOrNull { info ->
+        val hitKey = info.key as? String ?: return@firstOrNull false
+        if (hitKey == "__highlights_strip__") return@firstOrNull false
         val left = info.offset.x.toFloat()
         val top = info.offset.y.toFloat()
         val right = left + info.size.width
         val bottom = top + info.size.height
-        offset.x in left..right && offset.y in top..bottom
-    } ?: return null
-    val hitKey = hit.key as? String ?: return null
-    if (hitKey == "__highlights_strip__") return null
-    return items.firstOrNull { it.id == hitKey }
+        offset.x in left..right && adjustedY in top..bottom
+    }
+    if (directHit != null) {
+        val hitKey = directHit.key as? String ?: return -1
+        return items.indexOfFirst { it.id == hitKey }
+    }
+    if (!allowNearest) return -1
+    var bestInfo: androidx.compose.foundation.lazy.grid.LazyGridItemInfo? = null
+    var bestDistSq = Float.MAX_VALUE
+    for (info in visibleItems) {
+        val hitKey = info.key as? String ?: continue
+        if (hitKey == "__highlights_strip__") continue
+        val left = info.offset.x.toFloat()
+        val top = info.offset.y.toFloat()
+        val right = left + info.size.width
+        val bottom = top + info.size.height
+        val clampedX = offset.x.coerceIn(left, right)
+        val clampedY = adjustedY.coerceIn(top, bottom)
+        val dx = offset.x - clampedX
+        val dy = adjustedY - clampedY
+        val distSq = dx * dx + dy * dy
+        if (distSq < bestDistSq) {
+            bestDistSq = distSq
+            bestInfo = info
+        }
+    }
+    val bestKey = bestInfo?.key as? String ?: return -1
+    return items.indexOfFirst { it.id == bestKey }
 }

@@ -1,9 +1,13 @@
 package com.kromavault.gallery.ui.screens
 
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,18 +55,25 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.max
+import kotlin.math.min
 import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.ViewLayoutMode
 import com.kromavault.gallery.ui.components.MediaThumbnailView
@@ -73,6 +85,7 @@ import com.kromavault.gallery.ui.components.formatBytes
 import com.kromavault.gallery.ui.theme.SapphireBlue
 import com.kromavault.gallery.ui.theme.SapphireLight
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VaultScreen(
     vaultedItems: List<MediaItem>,
@@ -89,6 +102,7 @@ fun VaultScreen(
     onShareItems: (List<MediaItem>) -> Unit,
     onDeleteItems: (List<MediaItem>) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     var viewMode by remember { mutableStateOf(ViewLayoutMode.GRID) }
     var selectionMode by remember { mutableStateOf(false) }
     val selectedIds = remember { mutableStateListOf<String>() }
@@ -253,13 +267,20 @@ fun VaultScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                if (selectionMode) {
-                                    if (isSel) selectedIds.remove(item.id) else selectedIds.add(item.id)
-                                } else {
-                                    onOpenViewer(item)
+                            .combinedClickable(
+                                onClick = {
+                                    if (selectionMode) {
+                                        if (isSel) selectedIds.remove(item.id) else selectedIds.add(item.id)
+                                    } else {
+                                        onOpenViewer(item)
+                                    }
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (!selectionMode) selectionMode = true
+                                    if (!selectedIds.contains(item.id)) selectedIds.add(item.id)
                                 }
-                            }
+                            )
                     ) {
                         Row(
                             modifier = Modifier.padding(10.dp),
@@ -284,12 +305,103 @@ fun VaultScreen(
                 }
             }
         } else {
+            val vaultGridState = rememberLazyGridState()
+            val latestVaultItems by rememberUpdatedState(vaultedItems)
+            val latestSelectionMode by rememberUpdatedState(selectionMode)
+            var isDragSelecting by remember { mutableStateOf(false) }
+            var dragAnchorIndex by remember { mutableIntStateOf(-1) }
+            var dragLastIndex by remember { mutableIntStateOf(-1) }
+            var dragSelectAddMode by remember { mutableStateOf(true) }
+            var preDragSnapshot by remember { mutableStateOf<Set<String>>(emptySet()) }
+            var suppressClickUntilMs by remember { mutableStateOf(0L) }
+
+            val applyRange: (Int, Int) -> Unit = { anchorIdx, curIdx ->
+                val curItems = latestVaultItems
+                if (anchorIdx in curItems.indices && curIdx in curItems.indices) {
+                    val lo = min(anchorIdx, curIdx)
+                    val hi = max(anchorIdx, curIdx)
+                    val nextSet = LinkedHashSet<String>(preDragSnapshot)
+                    for (i in lo..hi) {
+                        if (dragSelectAddMode) nextSet.add(curItems[i].id)
+                        else nextSet.remove(curItems[i].id)
+                    }
+                    selectedIds.clear()
+                    selectedIds.addAll(nextSet)
+                }
+            }
+
             LazyVerticalGrid(
+                state = vaultGridState,
                 columns = GridCells.Fixed(3),
-                contentPadding = PaddingValues(6.dp),
+                contentPadding = PaddingValues(top = 6.dp, bottom = if (selectionMode) 92.dp else 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 6.dp)
+                    .pointerInput(Unit) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { startOffset ->
+                                val curItems = latestVaultItems
+                                val adjY = startOffset.y - vaultGridState.layoutInfo.beforeContentPadding.toFloat()
+                                val hit = vaultGridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+                                    startOffset.x in info.offset.x.toFloat()..(info.offset.x + info.size.width).toFloat() &&
+                                        adjY in info.offset.y.toFloat()..(info.offset.y + info.size.height).toFloat()
+                                }
+                                val hitKey = hit?.key as? String
+                                val hitIdx = if (hitKey != null) curItems.indexOfFirst { it.id == hitKey } else -1
+                                if (hitIdx >= 0) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    val already = selectedIds.contains(curItems[hitIdx].id)
+                                    preDragSnapshot = selectedIds.toSet()
+                                    dragSelectAddMode = !(latestSelectionMode && already)
+                                    dragAnchorIndex = hitIdx
+                                    dragLastIndex = hitIdx
+                                    isDragSelecting = true
+                                    suppressClickUntilMs = SystemClock.uptimeMillis() + 300L
+                                    if (!latestSelectionMode) selectionMode = true
+                                    applyRange(hitIdx, hitIdx)
+                                }
+                            },
+                            onDrag = { change, _ ->
+                                if (!isDragSelecting || dragAnchorIndex < 0) return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                val curItems = latestVaultItems
+                                val adjY = change.position.y - vaultGridState.layoutInfo.beforeContentPadding.toFloat()
+                                var bestInfo: androidx.compose.foundation.lazy.grid.LazyGridItemInfo? = null
+                                var bestDistSq = Float.MAX_VALUE
+                                for (info in vaultGridState.layoutInfo.visibleItemsInfo) {
+                                    val cx = change.position.x.coerceIn(info.offset.x.toFloat(), (info.offset.x + info.size.width).toFloat())
+                                    val cy = adjY.coerceIn(info.offset.y.toFloat(), (info.offset.y + info.size.height).toFloat())
+                                    val dx = change.position.x - cx
+                                    val dy = adjY - cy
+                                    val d = dx * dx + dy * dy
+                                    if (d < bestDistSq) {
+                                        bestDistSq = d
+                                        bestInfo = info
+                                    }
+                                }
+                                val hitKey = bestInfo?.key as? String
+                                val hitIdx = if (hitKey != null) curItems.indexOfFirst { it.id == hitKey } else -1
+                                if (hitIdx >= 0 && hitIdx != dragLastIndex) {
+                                    dragLastIndex = hitIdx
+                                    applyRange(dragAnchorIndex, hitIdx)
+                                }
+                            },
+                            onDragEnd = {
+                                isDragSelecting = false
+                                dragAnchorIndex = -1
+                                dragLastIndex = -1
+                                suppressClickUntilMs = SystemClock.uptimeMillis() + 180L
+                            },
+                            onDragCancel = {
+                                isDragSelecting = false
+                                dragAnchorIndex = -1
+                                dragLastIndex = -1
+                                suppressClickUntilMs = SystemClock.uptimeMillis() + 180L
+                            }
+                        )
+                    }
             ) {
                 items(vaultedItems, key = { it.id }) { item ->
                     val isSel = selectedIds.contains(item.id)
@@ -302,6 +414,7 @@ fun VaultScreen(
                                 else Modifier
                             )
                             .clickable {
+                                if (isDragSelecting || SystemClock.uptimeMillis() < suppressClickUntilMs) return@clickable
                                 if (selectionMode) {
                                     if (isSel) selectedIds.remove(item.id) else selectedIds.add(item.id)
                                 } else {
