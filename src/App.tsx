@@ -112,6 +112,7 @@ export default function App() {
   } | null>(null);
   const [showAndroidModal, setShowAndroidModal] = useState(false);
   const [focusedFaceProfileId, setFocusedFaceProfileId] = useState<string | null>(null);
+  const [openedFolderFromFoldersTab, setOpenedFolderFromFoldersTab] = useState(false);
   const [detailsContext, setDetailsContext] = useState<{
     itemIds: string[];
     focusRename?: boolean;
@@ -853,14 +854,33 @@ export default function App() {
   }, [showAndroidModal]);
 
   useEffect(() => {
+    if (filter.folderId === "all") {
+      setOpenedFolderFromFoldersTab(false);
+    }
+  }, [filter.folderId]);
+
+  useEffect(() => {
     const syncCanGoBack = () => {
-      setAndroidCanNavigateBack(hasActiveBackHandlers() || activeTab !== "photos");
+      setAndroidCanNavigateBack(
+        hasActiveBackHandlers() ||
+          activeTab !== "photos" ||
+          filter.folderId !== "all"
+      );
     };
     syncCanGoBack();
     const unsubscribe = subscribeBackHandlers(syncCanGoBack);
 
     window.__kromaHandleAndroidBack = () => {
       if (dispatchBackHandler()) {
+        return true;
+      }
+      if (activeTab === "photos" && filter.folderId !== "all") {
+        const returnToFolders = openedFolderFromFoldersTab;
+        setOpenedFolderFromFoldersTab(false);
+        setFilter((prev) => ({ ...prev, folderId: "all" }));
+        if (returnToFolders) {
+          switchTab("folders");
+        }
         return true;
       }
       if (activeTab !== "photos") {
@@ -874,7 +894,7 @@ export default function App() {
       unsubscribe();
       delete window.__kromaHandleAndroidBack;
     };
-  }, [activeTab, switchTab]);
+  }, [activeTab, filter.folderId, openedFolderFromFoldersTab, switchTab]);
 
   const handleMainTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length !== 1 || hasActiveBackHandlers()) {
@@ -1218,6 +1238,7 @@ export default function App() {
                   setFolders((prev) => prev.filter((f) => f.id !== id));
                 }}
                 onOpenFolder={(folderId) => {
+                  setOpenedFolderFromFoldersTab(true);
                   setFilter((prev) => ({ ...prev, folderId }));
                   switchTab("photos");
                 }}

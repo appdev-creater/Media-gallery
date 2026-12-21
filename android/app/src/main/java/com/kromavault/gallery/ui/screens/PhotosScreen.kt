@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -202,6 +203,8 @@ fun PhotosScreen(
     onRequestPermissions: () -> Unit,
     onOpenAppSettings: () -> Unit,
     onUpdateFilter: ((GalleryFilterState) -> GalleryFilterState) -> Unit,
+    isActivePage: Boolean = true,
+    onExitFolder: (() -> Unit)? = null,
     onCycleGridDensity: () -> GridDensity,
     onSetGridDensity: (GridDensity) -> Unit,
     onToggleDarkMode: () -> Unit,
@@ -273,8 +276,18 @@ fun PhotosScreen(
         else folders.find { it.id == filter.folderId }?.name ?: "Album"
     }
 
+    val exitFolder: () -> Unit = {
+        if (onExitFolder != null) {
+            onExitFolder()
+        } else {
+            onUpdateFilter { it.copy(folderId = "all") }
+        }
+    }
+
     // Back stack support inside PhotosScreen
-    BackHandler(enabled = showSearch || selectionMode || removeWrongMode) {
+    BackHandler(
+        enabled = isActivePage && (showSearch || selectionMode || removeWrongMode || filter.folderId != "all")
+    ) {
         when {
             removeWrongMode -> removeWrongMode = false
             selectionMode -> {
@@ -285,6 +298,7 @@ fun PhotosScreen(
                 showSearch = false
                 onUpdateFilter { it.copy(query = "") }
             }
+            filter.folderId != "all" -> exitFolder()
         }
     }
 
@@ -304,6 +318,15 @@ fun PhotosScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (!selectionMode && filter.folderId != "all") {
+                    TopHeaderIconButton(
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "Back",
+                        active = false,
+                        onClick = exitFolder
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = if (selectionMode) "${selectedIds.size} Selected" else activeFolderName,

@@ -150,6 +150,13 @@ fun KromaAppRoot(vm: KromaViewModel) {
     var cutoutState by remember { mutableStateOf<CutoutLaunchState?>(null) }
     var pendingMaskPhoto by remember { mutableStateOf<MediaItem?>(null) }
     var pendingTargetProfileId by remember { mutableStateOf<String?>(null) }
+    var openedFolderFromFoldersTab by remember { mutableStateOf(false) }
+
+    LaunchedEffect(filter.folderId) {
+        if (filter.folderId == "all") {
+            openedFolderFromFoldersTab = false
+        }
+    }
 
     val audioTracks = remember(allMedia) {
         allMedia.filter { it.kind == MediaKind.AUDIO }
@@ -202,7 +209,12 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             }
                             NavigationBarItem(
                                 selected = pagerState.currentPage == idx,
-                                onClick = { scope.launch { pagerState.animateScrollToPage(idx) } },
+                                onClick = {
+                                    if (tab != MainTab.PHOTOS) {
+                                        openedFolderFromFoldersTab = false
+                                    }
+                                    scope.launch { pagerState.animateScrollToPage(idx) }
+                                },
                                 icon = { Icon(icon, contentDescription = tab.label, modifier = Modifier.size(21.dp)) },
                                 label = { Text(tab.label, fontSize = 11.sp) }
                             )
@@ -243,6 +255,15 @@ fun KromaAppRoot(vm: KromaViewModel) {
                                 context.startActivity(intent)
                             },
                             onUpdateFilter = { vm.updateFilter(it) },
+                            isActivePage = pagerState.currentPage == MainTab.PHOTOS.ordinal,
+                            onExitFolder = {
+                                val returnToFolders = openedFolderFromFoldersTab
+                                openedFolderFromFoldersTab = false
+                                vm.updateFilter { it.copy(folderId = "all") }
+                                if (returnToFolders) {
+                                    scope.launch { pagerState.animateScrollToPage(MainTab.FOLDERS.ordinal) }
+                                }
+                            },
                             onCycleGridDensity = { vm.cycleGridDensity() },
                             onSetGridDensity = { vm.setGridDensity(it) },
                             onToggleDarkMode = { vm.toggleDarkMode() },
@@ -298,6 +319,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             onCreateFolder = { name, desc -> vm.createFolder(name, desc) },
                             onDeleteFolder = { id -> vm.deleteFolder(id) },
                             onOpenFolder = { folderId ->
+                                openedFolderFromFoldersTab = true
                                 vm.updateFilter { it.copy(folderId = folderId) }
                                 scope.launch { pagerState.animateScrollToPage(MainTab.PHOTOS.ordinal) }
                             },
