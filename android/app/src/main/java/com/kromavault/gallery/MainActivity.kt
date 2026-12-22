@@ -75,7 +75,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
         setContent {
             val vm: KromaViewModel = viewModel()
             onAppResumedCallback = { vm.refreshPermissionsAndMedia() }
