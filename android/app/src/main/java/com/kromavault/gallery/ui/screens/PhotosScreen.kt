@@ -518,7 +518,7 @@ fun PhotosScreen(
                         )
                     }
 
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = densityBadgeText != null,
                         enter = fadeIn(),
                         exit = fadeOut(),
