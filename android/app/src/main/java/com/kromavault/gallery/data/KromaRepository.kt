@@ -40,6 +40,9 @@ class KromaRepository(private val context: Context) {
     fun loadStore(): PersistedStoreState {
         if (!storeFile.exists()) return PersistedStoreState()
         return try {
+            if (storeFile.length() <= 0L || storeFile.length() > 32L * 1024L * 1024L) {
+                return PersistedStoreState()
+            }
             val root = JSONObject(storeFile.readText())
             val favorites = root.optJSONArray("favorites").toStringSet()
             val vaultedIds = root.optJSONArray("vaultedIds").toStringSet()
@@ -200,7 +203,7 @@ class KromaRepository(private val context: Context) {
                 rejectedMergePairs = rejectedMergePairs,
                 faceIndexVersion = storedIndexVersion
             )
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             PersistedStoreState()
         }
     }
@@ -380,7 +383,11 @@ class KromaRepository(private val context: Context) {
     private fun List<Float>.toJsonFloatArray(): JSONArray = JSONArray().apply {
         forEach { v ->
             val d = v.toDouble()
-            put(if (d.isFinite()) d else 0.0)
+            if (d.isFinite()) {
+                put(kotlin.math.round(d * 100000.0) / 100000.0)
+            } else {
+                put(0.0)
+            }
         }
     }
 }

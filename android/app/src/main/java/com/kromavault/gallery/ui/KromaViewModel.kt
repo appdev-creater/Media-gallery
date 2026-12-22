@@ -33,9 +33,11 @@ import com.kromavault.gallery.data.OrientationFilter
 import com.kromavault.gallery.data.PersistedStoreState
 import com.kromavault.gallery.data.SortOrder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChangedBy
@@ -62,7 +64,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = KromaRepository(application)
 
     private val _permissionStatus = MutableStateFlow(
-        DeviceMediaScanner.getPermissionStatus(application)
+        runCatching { DeviceMediaScanner.getPermissionStatus(application) }
+            .getOrDefault(MediaPermissionStatus(hasFullVisual = false, hasLimitedVisual = false, hasAudio = false))
     )
     val permissionStatus: StateFlow<MediaPermissionStatus> = _permissionStatus
 
@@ -78,11 +81,17 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     private val _scannedNoFaceIds = MutableStateFlow<Set<String>>(emptySet())
 
     private val _rawMedia = MutableStateFlow<List<MediaItem>>(emptyList())
-    private val _store = MutableStateFlow(repo.loadStore())
+    private val _store = MutableStateFlow(PersistedStoreState())
     val store: StateFlow<PersistedStoreState> = _store
     private val saveMutex = Mutex()
     @Volatile
     private var pendingSaveNeeded = false
+    @Volatile
+    private var storeLoaded = false
+    @Volatile
+    private var scanInFlight = false
+    @Volatile
+    private var initialStartupScanScheduled = false
 
     private val _filter = MutableStateFlow(GalleryFilterState())
     val filter: StateFlow<GalleryFilterState> = _filter
@@ -108,7 +117,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 detectedFaces = st.facesMap[item.id] ?: emptyList()
             )
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val unscannedFacePhotoCount: StateFlow<Int> = combine(allMedia, _scannedNoFaceIds) { items, noFaceSet ->
         items.count { item ->
@@ -117,12 +127,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 !noFaceSet.contains(item.id) &&
                 (item.detectedFaces.isEmpty() || item.detectedFaces.any { f -> f.signature.size != FaceDetectorNative.SIGNATURE_DIM })
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+    }.catch { emit(0) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
     val autoFaceBubbles: StateFlow<List<AutoFaceBubble>> = combine(allMedia, _store) { items, st ->
-        buildAutoFaceBubbles(items, st)
+        try {
+            buildAutoFaceBubbles(items, st)
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
         .flowOn(Dispatchers.Default)
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val clusterMergeSuggestions: StateFlow<List<FaceClusterMergeSuggestion>> = combine(
@@ -157,6 +173,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             .take(6)
     }
         .flowOn(Dispatchers.Default)
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val faceIdentifyCandidates: StateFlow<List<FaceIdentifyCandidate>> = combine(
@@ -231,6 +248,7 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             .take(12)
     }
         .flowOn(Dispatchers.Default)
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val visibleGalleryMedia: StateFlow<List<MediaItem>> = combine(
@@ -362,11 +380,13 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
         .flowOn(Dispatchers.Default)
+        .catch { emit(emptyList()) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val vaultedMedia: StateFlow<List<MediaItem>> = combine(allMedia) { arr ->
         arr[0].filter { it.isVaulted }.sortedByDescending { it.createdAtMs }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val folders: StateFlow<List<GalleryFolder>> = combine(allMedia, _store) { items, st ->
         val custom = st.customFolders
@@ -384,19 +404,31 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         custom + deviceFolders
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    }.catch { emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     init {
-        if (_store.value.faceIndexVersion < 2) {
-            val ctx = getApplication<Application>()
-            viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    File(ctx.cacheDir, "face_thumbs").listFiles()?.forEach { it.delete() }
+        viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                try {
+                    repo.loadStore()
+                } catch (_: Throwable) {
+                    PersistedStoreState()
                 }
             }
-            updateStore { it.copy(faceIndexVersion = 2) }
+            _store.value = loaded
+            storeLoaded = true
+            if (loaded.faceIndexVersion < 2) {
+                val ctx = getApplication<Application>()
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        File(ctx.cacheDir, "face_thumbs").listFiles()?.forEach { it.delete() }
+                    }
+                }
+                updateStore { it.copy(faceIndexVersion = 2) }
+            }
+            refreshPermissionsAndMedia()
         }
-        refreshPermissionsAndMedia()
         viewModelScope.launch {
             allMedia
                 .map { items ->
@@ -407,13 +439,18 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                 .distinctUntilChangedBy { list ->
                     list.map { Triple(it.id, it.isFavorite, it.detectedFaces.size) }
                 }
+                .catch { emit(emptyList()) }
                 .collectLatest { pool ->
                     if (pool.size < 2) {
                         _bestShotHighlights.value = pool
                     } else {
                         val ctx = getApplication<Application>()
                         val picked = withContext(Dispatchers.IO) {
-                            DeviceMediaScanner.pickBestShots(ctx, pool, targetCount = 8)
+                            try {
+                                DeviceMediaScanner.pickBestShots(ctx, pool, targetCount = 8)
+                            } catch (_: Throwable) {
+                                pool.take(8)
+                            }
                         }
                         _bestShotHighlights.value = picked
                     }
@@ -430,18 +467,35 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshPermissionsAndMedia() {
+        if (scanInFlight) return
         val ctx = getApplication<Application>()
-        val perms = DeviceMediaScanner.getPermissionStatus(ctx)
+        val perms = runCatching { DeviceMediaScanner.getPermissionStatus(ctx) }
+            .getOrDefault(MediaPermissionStatus(hasFullVisual = false, hasLimitedVisual = false, hasAudio = false))
         _permissionStatus.value = perms
+        scanInFlight = true
         viewModelScope.launch {
-            _isLoadingMedia.value = true
-            val scanned = withContext(Dispatchers.IO) {
-                DeviceMediaScanner.scanDeviceMedia(ctx, limit = 800)
-            }
-            _rawMedia.value = scanned
-            _isLoadingMedia.value = false
-            if (perms.hasAnyVisual && scanned.isNotEmpty()) {
-                scanGalleryFaces(maxPhotos = 400, silent = true)
+            try {
+                _isLoadingMedia.value = true
+                val scanned = withContext(Dispatchers.IO) {
+                    try {
+                        DeviceMediaScanner.scanDeviceMedia(ctx, limit = 800)
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
+                _rawMedia.value = scanned
+                _isLoadingMedia.value = false
+                if (storeLoaded && perms.hasAnyVisual && scanned.isNotEmpty()) {
+                    if (!initialStartupScanScheduled) {
+                        initialStartupScanScheduled = true
+                        delay(1500L)
+                    }
+                    scanGalleryFaces(maxPhotos = 400, silent = true)
+                }
+            } catch (_: Throwable) {
+                _isLoadingMedia.value = false
+            } finally {
+                scanInFlight = false
             }
         }
     }

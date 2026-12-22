@@ -42,30 +42,22 @@ object FaceNetEmbedder {
             if (loadAttempted) return null
             loadAttempted = true
             return try {
-                val modelBuffer = loadModelBuffer(context.applicationContext)
-                try {
-                    val opts = Interpreter.Options().apply {
-                        setNumThreads(2)
-                        setUseXNNPACK(true)
-                    }
-                    Interpreter(modelBuffer, opts).also { interpreter = it }
-                } catch (_: Throwable) {
-                    modelBuffer.rewind()
-                    val fallbackOpts = Interpreter.Options().apply {
-                        setNumThreads(2)
-                    }
-                    Interpreter(modelBuffer, fallbackOpts).also { interpreter = it }
+                val modelBuffer = loadModelBuffer(context.applicationContext) ?: return null
+                val opts = Interpreter.Options().apply {
+                    setNumThreads(2)
                 }
+                Interpreter(modelBuffer, opts).also { interpreter = it }
             } catch (_: Throwable) {
                 null
             }
         }
     }
 
-    private fun loadModelBuffer(context: Context): ByteBuffer {
+    private fun loadModelBuffer(context: Context): ByteBuffer? {
         return try {
             val afd = context.assets.openFd(MODEL_ASSET_NAME)
             afd.use { descriptor ->
+                if (descriptor.declaredLength < 1_000_000L) return null
                 FileInputStream(descriptor.fileDescriptor).channel.use { channel ->
                     val mapped: MappedByteBuffer = channel.map(
                         FileChannel.MapMode.READ_ONLY,
@@ -76,13 +68,7 @@ object FaceNetEmbedder {
                 }
             }
         } catch (_: Throwable) {
-            val bytes = context.assets.open(MODEL_ASSET_NAME).use { it.readBytes() }
-            ByteBuffer.allocateDirect(bytes.size)
-                .order(ByteOrder.nativeOrder())
-                .apply {
-                    put(bytes)
-                    rewind()
-                }
+            null
         }
     }
 

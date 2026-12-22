@@ -71,6 +71,7 @@ import kotlinx.coroutines.withContext
 class MainActivity : ComponentActivity() {
 
     private var onAppResumedCallback: (() -> Unit)? = null
+    private var skipInitialResumeRefresh = true
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,6 +85,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (skipInitialResumeRefresh) {
+            skipInitialResumeRefresh = false
+            return
+        }
         onAppResumedCallback?.invoke()
     }
 }
@@ -163,7 +168,7 @@ fun KromaAppRoot(vm: KromaViewModel) {
     }
 
     val pagerState = rememberPagerState(initialPage = 0) { MainTab.entries.size }
-    val currentTab = MainTab.entries[pagerState.currentPage]
+    val currentTab = MainTab.entries[pagerState.currentPage.coerceIn(0, MainTab.entries.lastIndex)]
 
     // Hardware Back returns to Photos tab before closing app
     BackHandler(

@@ -94,33 +94,40 @@ object DeviceMediaScanner {
         }
 
         // Also include app-saved local Reel exports that might still be indexing
-        val reelDir = File(context.filesDir, "exports")
-        if (reelDir.exists()) {
-            val existingNames = results.mapTo(HashSet()) { it.title }
-            reelDir.listFiles()?.filter { it.extension.equals("mp4", ignoreCase = true) }?.forEach { file ->
-                val baseTitle = file.nameWithoutExtension
-                if (!existingNames.contains(baseTitle)) {
-                    results += MediaItem(
-                        id = "local_reel_${file.name}",
-                        mediaStoreId = -1L,
-                        uriString = android.net.Uri.fromFile(file).toString(),
-                        title = baseTitle,
-                        kind = MediaKind.VIDEO,
-                        mimeType = "video/mp4",
-                        fileExtension = "mp4",
-                        width = 720,
-                        height = 1280,
-                        durationSec = 10,
-                        sizeBytes = file.length(),
-                        bucketName = "Kroma Reels",
-                        createdAtMs = file.lastModified(),
-                        localFilePath = file.absolutePath
-                    )
+        try {
+            val reelDir = File(context.filesDir, "exports")
+            if (reelDir.exists()) {
+                val existingNames = results.mapTo(HashSet()) { it.title }
+                reelDir.listFiles()?.filter { it.extension.equals("mp4", ignoreCase = true) }?.forEach { file ->
+                    val baseTitle = file.nameWithoutExtension
+                    if (!existingNames.contains(baseTitle)) {
+                        results += MediaItem(
+                            id = "local_reel_${file.name}",
+                            mediaStoreId = -1L,
+                            uriString = android.net.Uri.fromFile(file).toString(),
+                            title = baseTitle,
+                            kind = MediaKind.VIDEO,
+                            mimeType = "video/mp4",
+                            fileExtension = "mp4",
+                            width = 720,
+                            height = 1280,
+                            durationSec = 10,
+                            sizeBytes = file.length(),
+                            bucketName = "Kroma Reels",
+                            createdAtMs = file.lastModified(),
+                            localFilePath = file.absolutePath
+                        )
+                    }
                 }
             }
+        } catch (_: Throwable) {
+            // Skip inaccessible local exports directory
         }
 
-        return results.sortedByDescending { it.createdAtMs }.take(limit)
+        return results
+            .distinctBy { it.id }
+            .sortedByDescending { it.createdAtMs }
+            .take(limit)
     }
 
     private fun queryStoreKind(
@@ -233,12 +240,12 @@ object DeviceMediaScanner {
                             createdAtMs = dateSec * 1000L
                         )
                         count++
-                    } catch (_: Exception) {
+                    } catch (_: Throwable) {
                         // Skip malformed MediaStore entry
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Skip inaccessible store
         }
         return list
@@ -303,11 +310,20 @@ object DeviceMediaScanner {
                 }
             } ?: return 0f
 
-            val scaled = Bitmap.createScaledBitmap(bmp, 48, 48, true)
-            if (scaled !== bmp) bmp.recycle()
+            val scaledRaw = Bitmap.createScaledBitmap(bmp, 48, 48, true)
+            if (scaledRaw !== bmp && !bmp.isRecycled) bmp.recycle()
+            val scaled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                scaledRaw.config == Bitmap.Config.HARDWARE
+            ) {
+                val copy = scaledRaw.copy(Bitmap.Config.ARGB_8888, false)
+                if (!scaledRaw.isRecycled) scaledRaw.recycle()
+                copy ?: return 0f
+            } else {
+                scaledRaw
+            }
             val pixels = IntArray(48 * 48)
             scaled.getPixels(pixels, 0, 48, 0, 0, 48, 48)
-            scaled.recycle()
+            if (!scaled.isRecycled) scaled.recycle()
 
             var edgeSum = 0L
             for (y in 0 until 47) {
@@ -323,7 +339,7 @@ object DeviceMediaScanner {
             }
             val avgEdge = edgeSum.toFloat() / (47f * 47f)
             min(22f, avgEdge * 0.65f)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             0f
         }
     }
