@@ -183,6 +183,36 @@ private enum class PhotosPopoverSection {
     ALBUM
 }
 
+data class PhotosScreenActions(
+    val onRequestPermissions: () -> Unit,
+    val onOpenAppSettings: () -> Unit,
+    val onUpdateFilter: ((GalleryFilterState) -> GalleryFilterState) -> Unit,
+    val onExitFolder: (() -> Unit)? = null,
+    val onCycleGridDensity: () -> GridDensity,
+    val onSetGridDensity: (GridDensity) -> Unit,
+    val onToggleDarkMode: () -> Unit,
+    val onScanGalleryFaces: (scanAll: Boolean) -> Unit,
+    val onPromoteClusterToProfile: (clusterId: String, name: String) -> String?,
+    val onConfirmFaceMatch: (targetId: String, mediaId: String) -> Unit,
+    val onRejectFaceMatch: (targetId: String, mediaId: String) -> Unit,
+    val onMergeFaceClusters: (sourceId: String, targetId: String) -> Unit,
+    val onRejectClusterMerge: (sourceId: String, targetId: String) -> Unit,
+    val onOpenPersonEveryAngle: (profileId: String) -> Unit,
+    val onOpenViewer: (MediaItem) -> Unit,
+    val onEditItem: (MediaItem) -> Unit,
+    val onMakeFaceMask: (MediaItem) -> Unit,
+    val onLaunchSlideshow: (List<MediaItem>) -> Unit,
+    val onOpenReelStudio: (List<MediaItem>?) -> Unit,
+    val onToggleFavorite: (List<String>) -> Unit,
+    val onMoveToFolder: (List<String>, String) -> Unit,
+    val onVaultItems: (List<String>) -> Unit,
+    val onShareItems: (List<MediaItem>) -> Unit,
+    val onSetAsWallpaper: (MediaItem) -> Unit,
+    val onSaveZip: (List<MediaItem>) -> Unit,
+    val onDeleteItems: (List<MediaItem>) -> Unit,
+    val onNotify: (String) -> Unit
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PhotosScreen(
@@ -200,38 +230,9 @@ fun PhotosScreen(
     unscannedFacePhotoCount: Int,
     faceIdentifyCandidates: List<FaceIdentifyCandidate>,
     clusterMergeSuggestions: List<FaceClusterMergeSuggestion>,
-    onRequestPermissions: () -> Unit,
-    onOpenAppSettings: () -> Unit,
-    onUpdateFilter: ((GalleryFilterState) -> GalleryFilterState) -> Unit,
     isActivePage: Boolean = true,
-    onExitFolder: (() -> Unit)? = null,
-    onCycleGridDensity: () -> GridDensity,
-    onSetGridDensity: (GridDensity) -> Unit,
-    onToggleDarkMode: () -> Unit,
-    onScanGalleryFaces: (scanAll: Boolean) -> Unit,
-    onPromoteClusterToProfile: (clusterId: String, name: String) -> String?,
-    onConfirmFaceMatch: (targetId: String, mediaId: String) -> Unit,
-    onRejectFaceMatch: (targetId: String, mediaId: String) -> Unit,
-    onMergeFaceClusters: (sourceId: String, targetId: String) -> Unit,
-    onRejectClusterMerge: (sourceId: String, targetId: String) -> Unit,
-    onOpenPersonEveryAngle: (profileId: String) -> Unit,
-    onOpenViewer: (MediaItem) -> Unit,
-    onEditItem: (MediaItem) -> Unit,
-    onMakeFaceMask: (MediaItem) -> Unit,
-    onLaunchSlideshow: (List<MediaItem>) -> Unit,
-    onOpenReelStudio: (List<MediaItem>?) -> Unit,
-    onToggleFavorite: (List<String>) -> Unit,
-    onMoveToFolder: (List<String>, String) -> Unit,
-    onVaultItems: (List<String>) -> Unit,
-    onShareItems: (List<MediaItem>) -> Unit,
-    onSetAsWallpaper: (MediaItem) -> Unit,
-    onSaveZip: (List<MediaItem>) -> Unit,
-    onDeleteItems: (List<MediaItem>) -> Unit,
-    onNotify: (String) -> Unit
+    actions: PhotosScreenActions
 ) {
-    val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
-
     var viewMode by remember { mutableStateOf(ViewLayoutMode.GRID) }
     var showSearch by remember { mutableStateOf(false) }
     var selectionMode by remember { mutableStateOf(false) }
@@ -249,18 +250,24 @@ fun PhotosScreen(
     var namingBubble by remember { mutableStateOf<AutoFaceBubble?>(null) }
     var bubbleNameDraft by remember { mutableStateOf("") }
     var showHighlightsStrip by rememberSaveable { mutableStateOf(true) }
+    var densityBadgeText by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(showSearch) {
         if (showSearch && permissionStatus.hasAnyVisual && !isScanningFaces) {
-            onScanGalleryFaces(false)
+            actions.onScanGalleryFaces(false)
         }
     }
-
-    var densityBadgeText by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(densityBadgeText) {
         if (densityBadgeText != null) {
             delay(1100)
             densityBadgeText = null
+        }
+    }
+    LaunchedEffect(filter.selectedFaceProfileId) {
+        removeWrongMode = false
+        dismissedInlineCompareForId = null
+        if (filter.selectedFaceProfileId == null && showIdentifyFacesSheet) {
+            showIdentifyFacesSheet = false
         }
     }
 
@@ -277,14 +284,25 @@ fun PhotosScreen(
     }
 
     val exitFolder: () -> Unit = {
-        if (onExitFolder != null) {
-            onExitFolder()
-        } else {
-            onUpdateFilter { it.copy(folderId = "all") }
-        }
+        val cb = actions.onExitFolder
+        if (cb != null) cb()
+        else actions.onUpdateFilter { it.copy(folderId = "all") }
     }
 
-    // Back stack support inside PhotosScreen
+    val toggleId: (String) -> Unit = { id ->
+        if (selectedIds.contains(id)) selectedIds.remove(id) else selectedIds.add(id)
+    }
+
+    val activeFaceRemoveKey = remember(removeWrongMode, selectionMode, filter.selectedFaceProfileId, autoFaceBubbles) {
+        if (removeWrongMode && !selectionMode) {
+            filter.selectedFaceProfileId?.let { bid ->
+                autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
+                    ?.let { it.linkedProfileId ?: it.clusterId }
+                    ?: bid
+            }
+        } else null
+    }
+
     BackHandler(
         enabled = isActivePage && (showSearch || selectionMode || removeWrongMode || filter.folderId != "all")
     ) {
@@ -296,7 +314,7 @@ fun PhotosScreen(
             }
             showSearch -> {
                 showSearch = false
-                onUpdateFilter { it.copy(query = "") }
+                actions.onUpdateFilter { it.copy(query = "") }
             }
             filter.folderId != "all" -> exitFolder()
         }
@@ -305,762 +323,144 @@ fun PhotosScreen(
     val gridState = rememberLazyGridState()
     val listState = rememberLazyListState()
 
-    val toggleId: (String) -> Unit = { id ->
-        if (selectedIds.contains(id)) selectedIds.remove(id) else selectedIds.add(id)
-    }
+    val showHighlightsHeader = showHighlightsStrip &&
+        bestShotHighlights.size >= 2 &&
+        !selectionMode &&
+        !showSearch &&
+        filter.query.isEmpty() &&
+        filter.folderId == "all" &&
+        filter.selectedFaceProfileId == null &&
+        !filter.onlySinglePerson &&
+        filter.typeTab != MediaTypeTab.AUDIO
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Dynamic Top Header with Separate Grid, List, Slideshow, and Best Shots Buttons
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (!selectionMode && filter.folderId != "all") {
-                    TopHeaderIconButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        active = false,
-                        onClick = exitFolder
-                    )
-                    Spacer(Modifier.width(4.dp))
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = if (selectionMode) "${selectedIds.size} Selected" else activeFolderName,
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (selectionMode) {
-                            "Drag across tiles to select more"
-                        } else {
-                            "${items.size} items${if (filter.folderId != "all") " · Filtered" else ""}"
-                        },
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (selectionMode) {
-                    TextButton(
-                        onClick = {
-                            if (selectedIds.size == items.size) selectedIds.clear()
-                            else {
-                                selectedIds.clear()
-                                selectedIds.addAll(items.map { it.id })
-                            }
-                        }
-                    ) {
-                        Text(if (selectedIds.size == items.size) "None" else "All", fontSize = 13.sp)
+            PhotosTopHeader(
+                activeFolderName = activeFolderName,
+                itemCount = items.size,
+                folderFiltered = filter.folderId != "all",
+                selectionMode = selectionMode,
+                selectedCount = selectedIds.size,
+                viewMode = viewMode,
+                gridDensity = gridDensity,
+                showSearch = showSearch,
+                queryActive = filter.query.isNotEmpty(),
+                optionsActive = showOptionsPopover || filter.hasNonDefaultOptions,
+                onExitFolder = exitFolder,
+                onToggleSelectAll = {
+                    if (selectedIds.size == items.size) selectedIds.clear()
+                    else {
+                        selectedIds.clear()
+                        selectedIds.addAll(items.map { it.id })
                     }
-                    Surface(
-                        color = SapphireBlue,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable {
-                                selectionMode = false
-                                selectedIds.clear()
-                            }
-                    ) {
-                        Text(
-                            text = "Done",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
+                },
+                onDoneSelecting = {
+                    selectionMode = false
+                    selectedIds.clear()
+                },
+                onGridClick = {
+                    if (viewMode != ViewLayoutMode.GRID) {
+                        viewMode = ViewLayoutMode.GRID
+                        densityBadgeText = "${gridDensity.label} Grid"
+                    } else {
+                        val next = actions.onCycleGridDensity()
+                        densityBadgeText = "${next.label} Grid"
                     }
-                } else {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Dedicated GRID button (cycles 4-Col / 3-Col / Cards when tapped again)
-                        TopHeaderIconButton(
-                            icon = Icons.Rounded.GridView,
-                            contentDescription = "Grid view",
-                            active = viewMode == ViewLayoutMode.GRID,
-                            onClick = {
-                                if (viewMode != ViewLayoutMode.GRID) {
-                                    viewMode = ViewLayoutMode.GRID
-                                    densityBadgeText = "${gridDensity.label} Grid"
-                                } else {
-                                    val next = onCycleGridDensity()
-                                    densityBadgeText = "${next.label} Grid"
-                                }
-                            }
-                        )
-
-                        // Dedicated LIST button
-                        TopHeaderIconButton(
-                            icon = Icons.AutoMirrored.Rounded.ViewList,
-                            contentDescription = "List view",
-                            active = viewMode == ViewLayoutMode.LIST,
-                            onClick = {
-                                viewMode = ViewLayoutMode.LIST
-                            }
-                        )
-
-                        // Dedicated SLIDESHOW button
-                        TopHeaderIconButton(
-                            icon = Icons.Rounded.Slideshow,
-                            contentDescription = "Slideshow",
-                            active = false,
-                            onClick = {
-                                if (items.isNotEmpty()) onLaunchSlideshow(items)
-                                else onNotify("No media to play")
-                            }
-                        )
-
-                        // Dedicated BEST SHOTS REEL button
-                        TopHeaderIconButton(
-                            icon = Icons.Rounded.AutoAwesome,
-                            contentDescription = "Best Shots Short Video",
-                            active = false,
-                            tint = SapphireLight,
-                            onClick = {
-                                onOpenReelStudio(null)
-                            }
-                        )
-
-                        // Search toggle
-                        TopHeaderIconButton(
-                            icon = Icons.Rounded.Search,
-                            contentDescription = "Search",
-                            active = showSearch || filter.query.isNotEmpty(),
-                            onClick = { showSearch = !showSearch }
-                        )
-
-                        // Overflow dynamic top-right popover menu
-                        TopHeaderIconButton(
-                            icon = Icons.Rounded.MoreVert,
-                            contentDescription = "Gallery options",
-                            active = showOptionsPopover || filter.hasNonDefaultOptions,
-                            onClick = {
-                                if (showOptionsPopover) {
-                                    showOptionsPopover = false
-                                    expandedSection = PhotosPopoverSection.NONE
-                                } else {
-                                    expandedSection = PhotosPopoverSection.NONE
-                                    showOptionsPopover = true
-                                }
-                            }
-                        )
+                },
+                onListClick = { viewMode = ViewLayoutMode.LIST },
+                onSlideshowClick = {
+                    if (items.isNotEmpty()) actions.onLaunchSlideshow(items)
+                    else actions.onNotify("No media to play")
+                },
+                onReelClick = { actions.onOpenReelStudio(null) },
+                onSearchToggle = { showSearch = !showSearch },
+                onOptionsToggle = {
+                    if (showOptionsPopover) {
+                        showOptionsPopover = false
+                        expandedSection = PhotosPopoverSection.NONE
+                    } else {
+                        expandedSection = PhotosPopoverSection.NONE
+                        showOptionsPopover = true
                     }
                 }
-            }
+            )
 
-            // Expandable Search Bar
-            AnimatedVisibility(visible = showSearch || filter.query.isNotEmpty()) {
-                OutlinedTextField(
-                    value = filter.query,
-                    onValueChange = { q -> onUpdateFilter { it.copy(query = q) } },
-                    placeholder = { Text("Search photos, videos, albums...", fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = {
-                        IconButton(onClick = {
-                            onUpdateFilter { it.copy(query = "") }
-                            showSearch = false
-                        }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Close search", modifier = Modifier.size(18.dp))
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .padding(bottom = 8.dp)
-                )
-            }
+            PhotosSearchAndFilterStrip(
+                filter = filter,
+                showSearch = showSearch,
+                onQueryChange = { q -> actions.onUpdateFilter { it.copy(query = q) } },
+                onCloseSearch = {
+                    actions.onUpdateFilter { it.copy(query = "") }
+                    showSearch = false
+                },
+                onSelectTypeTab = { tab -> actions.onUpdateFilter { it.copy(typeTab = tab) } }
+            )
 
-            // Filter Strip
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(MediaTypeTab.entries) { tab ->
-                    val selected = filter.typeTab == tab
-                    Surface(
-                        shape = CircleShape,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.onBackground
-                        } else {
-                            MaterialTheme.colorScheme.surfaceVariant
-                        },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onUpdateFilter { it.copy(typeTab = tab) } }
-                    ) {
-                        Text(
-                            text = tab.label,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.background
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                        )
-                    }
-                }
-            }
-
-            // Google Photos Style Automatic People / Face Bubbles Search + "Only Person" Solo Filter
             val showFaceSearchStrip = showSearch ||
                 filter.query.isNotEmpty() ||
                 filter.typeTab == MediaTypeTab.HAS_FACES ||
                 filter.selectedFaceProfileId != null ||
                 filter.onlySinglePerson
 
-            val selectedBubble = remember(autoFaceBubbles, filter.selectedFaceProfileId) {
-                val bid = filter.selectedFaceProfileId ?: return@remember null
-                autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
-            }
-
             AnimatedVisibility(visible = showFaceSearchStrip && permissionStatus.hasAnyVisual) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 2.dp, bottom = 4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "People",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (isScanningFaces) {
-                            CircularProgressIndicator(
-                                color = SapphireLight,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "Finding ${faceScanProgress.first}/${faceScanProgress.second}",
-                                fontSize = 11.sp,
-                                color = SapphireLight,
-                                modifier = Modifier.weight(1f)
-                            )
-                        } else {
-                            Text(
-                                text = if (autoFaceBubbles.isEmpty()) "No faces yet" else "${autoFaceBubbles.size} found",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f)
-                            )
+                PhotosPeopleSearchStrip(
+                    autoFaceBubbles = autoFaceBubbles,
+                    filter = filter,
+                    matchedItemCount = items.size,
+                    isScanningFaces = isScanningFaces,
+                    faceScanProgress = faceScanProgress,
+                    faceIdentifyCandidates = faceIdentifyCandidates,
+                    clusterMergeSuggestions = clusterMergeSuggestions,
+                    removeWrongMode = removeWrongMode,
+                    dismissedInlineCompareForId = dismissedInlineCompareForId,
+                    onUpdateFilter = actions.onUpdateFilter,
+                    onOpenCompare = {
+                        dismissedInlineCompareForId = null
+                        showIdentifyFacesSheet = true
+                    },
+                    onToggleRemoveWrong = {
+                        if (selectionMode) {
+                            selectionMode = false
+                            selectedIds.clear()
                         }
-                    }
-
-                    if (autoFaceBubbles.isEmpty()) {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            items(4) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(56.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Face,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        text = if (isScanningFaces) "Scanning" else "Person",
-                                        fontSize = 10.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            items(autoFaceBubbles, key = { it.clusterId }) { bubble ->
-                                val active = filter.selectedFaceProfileId == bubble.clusterId ||
-                                    (bubble.linkedProfileId != null && filter.selectedFaceProfileId == bubble.linkedProfileId)
-                                FaceBubbleAvatar(
-                                    bubble = bubble,
-                                    selected = active,
-                                    onClick = {
-                                        onUpdateFilter {
-                                            if (active) {
-                                                it.copy(
-                                                    selectedFaceProfileId = null,
-                                                    onlySinglePerson = false
-                                                )
-                                            } else {
-                                                it.copy(selectedFaceProfileId = bubble.clusterId)
-                                            }
-                                        }
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    // Active Face Bubble Smart Actions + Inline Google Photos "Is this the same person?" card
-                    if (selectedBubble != null) {
-                        val compareCount = faceIdentifyCandidates.size + clusterMergeSuggestions.size
-                        val soloActive = filter.onlySinglePerson
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = SapphireBlue.copy(alpha = 0.12f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = when {
-                                            removeWrongMode -> "Tap any wrong photo below to remove"
-                                            soloActive -> "${selectedBubble.label} · ${items.size} solo photo(s)"
-                                            else -> "${selectedBubble.label} · ${items.size} photo(s)"
-                                        },
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (removeWrongMode) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    if (selectedBubble.linkedProfileId == null && !removeWrongMode) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surface,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .clickable {
-                                                    bubbleNameDraft = ""
-                                                    namingBubble = selectedBubble
-                                                }
-                                        ) {
-                                            Text(
-                                                text = "Name",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState())
-                                ) {
-                                    // Only Person (single-person photo of selected face)
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (soloActive) SapphireBlue else MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                onUpdateFilter { it.copy(onlySinglePerson = !it.onlySinglePerson) }
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Person,
-                                                contentDescription = null,
-                                                tint = if (soloActive) Color.White else SapphireLight,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Text(
-                                                text = "Only Person",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (soloActive) Color.White else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-
-                                    // Compare (Google Photos-style uncertain face confirmation for selected person)
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                dismissedInlineCompareForId = null
-                                                showIdentifyFacesSheet = true
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Group,
-                                                contentDescription = "Compare faces",
-                                                tint = SapphireLight,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Text(
-                                                text = if (compareCount > 0) "Compare ($compareCount)" else "Compare",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-
-                                    // 1-Tap "Not them" removal toggle directly on grid/list
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = if (removeWrongMode) Color(0xFFEF4444) else MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                if (selectionMode) {
-                                                    selectionMode = false
-                                                    selectedIds.clear()
-                                                }
-                                                removeWrongMode = !removeWrongMode
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Close,
-                                                contentDescription = "Remove wrong photos",
-                                                tint = if (removeWrongMode) Color.White else Color(0xFFEF4444),
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Text(
-                                                text = if (removeWrongMode) "Done" else "Not them",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (removeWrongMode) Color.White else MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-
-                                    // Every-Angle Masks
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = SapphireBlue,
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable {
-                                                val pid = selectedBubble.linkedProfileId
-                                                    ?: onPromoteClusterToProfile(selectedBubble.clusterId, selectedBubble.label)
-                                                if (pid != null) onOpenPersonEveryAngle(pid)
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.AutoAwesome,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                            Text(
-                                                text = "Masks",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = Color.White
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Inline Google Photos-style "Is this the same person?" prompt right when opening a face bubble
-                        val nextCand = faceIdentifyCandidates.firstOrNull()
-                        val nextMerge = if (nextCand == null) clusterMergeSuggestions.firstOrNull() else null
-                        if (dismissedInlineCompareForId != selectedBubble.clusterId && (nextCand != null || nextMerge != null)) {
-                            val similarityPct = ((nextCand?.similarity ?: nextMerge?.similarity ?: 0f) * 100f).roundToInt()
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 3.dp)
-                                    .border(
-                                        width = 1.dp,
-                                        color = SapphireLight.copy(alpha = 0.25f),
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = "Is this the same person?",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = SapphireBlue.copy(alpha = 0.16f)
-                                        ) {
-                                            Text(
-                                                text = "$similarityPct% match",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = SapphireLight,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "Hide comparison",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier
-                                                .size(18.dp)
-                                                .clip(CircleShape)
-                                                .clickable { dismissedInlineCompareForId = selectedBubble.clusterId }
-                                        )
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceEvenly
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            IdentifyFaceThumb(
-                                                path = selectedBubble.thumbPath,
-                                                label = selectedBubble.label,
-                                                sizeDp = 50
-                                            )
-                                            Spacer(Modifier.height(3.dp))
-                                            Text(
-                                                text = selectedBubble.label,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            text = "vs",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (nextCand != null) {
-                                            Column(
-                                                horizontalAlignment = Alignment.CenterHorizontally,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { peekMediaItem = nextCand.mediaItem }
-                                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                                            ) {
-                                                IdentifyFaceThumb(
-                                                    path = nextCand.faceThumbPath,
-                                                    label = "Candidate",
-                                                    sizeDp = 50
-                                                )
-                                                Spacer(Modifier.height(3.dp))
-                                                Text(
-                                                    text = "Tap face to peek",
-                                                    fontSize = 10.sp,
-                                                    color = SapphireLight
-                                                )
-                                            }
-                                        } else if (nextMerge != null) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                IdentifyFaceThumb(
-                                                    path = nextMerge.secondary.thumbPath,
-                                                    label = nextMerge.secondary.label,
-                                                    sizeDp = 50
-                                                )
-                                                Spacer(Modifier.height(3.dp))
-                                                Text(
-                                                    text = "${nextMerge.secondary.label} (${nextMerge.secondary.photoCount})",
-                                                    fontSize = 10.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = {
-                                                if (nextCand != null) {
-                                                    onRejectFaceMatch(nextCand.targetClusterId, nextCand.mediaItem.id)
-                                                } else if (nextMerge != null) {
-                                                    onRejectClusterMerge(nextMerge.secondary.clusterId, nextMerge.primary.clusterId)
-                                                }
-                                            },
-                                            shape = CircleShape,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Close,
-                                                contentDescription = null,
-                                                tint = Color(0xFFEF4444),
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Different", fontSize = 12.sp)
-                                        }
-                                        Button(
-                                            onClick = {
-                                                if (nextCand != null) {
-                                                    onConfirmFaceMatch(nextCand.targetClusterId, nextCand.mediaItem.id)
-                                                } else if (nextMerge != null) {
-                                                    onMergeFaceClusters(nextMerge.secondary.clusterId, nextMerge.primary.clusterId)
-                                                }
-                                            },
-                                            shape = CircleShape,
-                                            colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Icon(
-                                                Icons.Rounded.Check,
-                                                contentDescription = null,
-                                                tint = Color.White,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(
-                                                text = if (nextCand != null) "Same" else "Same (Merge)",
-                                                fontSize = 12.sp,
-                                                color = Color.White
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                        removeWrongMode = !removeWrongMode
+                    },
+                    onDismissInlineCompare = { cid -> dismissedInlineCompareForId = cid },
+                    onStartNameBubble = { bubble ->
+                        bubbleNameDraft = ""
+                        namingBubble = bubble
+                    },
+                    onPeekMedia = { m -> peekMediaItem = m },
+                    onPromoteClusterToProfile = actions.onPromoteClusterToProfile,
+                    onOpenPersonEveryAngle = actions.onOpenPersonEveryAngle,
+                    onConfirmFaceMatch = actions.onConfirmFaceMatch,
+                    onRejectFaceMatch = actions.onRejectFaceMatch,
+                    onMergeFaceClusters = actions.onMergeFaceClusters,
+                    onRejectClusterMerge = actions.onRejectClusterMerge
+                )
             }
 
             Spacer(Modifier.height(4.dp))
 
-            // Permission Banner if missing
-            if (!permissionStatus.hasAnyVisual) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
+            when {
+                !permissionStatus.hasAnyVisual -> PhotosPermissionBanner(
+                    onRequestPermissions = actions.onRequestPermissions,
+                    onOpenAppSettings = actions.onOpenAppSettings
+                )
+                isLoadingMedia && items.isEmpty() -> Box(
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    SectionGroupCard(modifier = Modifier.padding(4.dp)) {
-                        Column(
-                            modifier = Modifier.padding(22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhotoLibrary,
-                                contentDescription = null,
-                                tint = SapphireLight,
-                                modifier = Modifier.size(44.dp)
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            Text(
-                                text = "Allow Photo & Video Access",
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Grant storage access so SmritiNilay can display your device photos, videos, albums, and create Best Shots reels offline.",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(16.dp))
-                            Button(
-                                onClick = onRequestPermissions,
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text("Allow Full Media Access")
-                            }
-                            TextButton(onClick = onOpenAppSettings) {
-                                Text("Open Android App Settings", fontSize = 12.sp)
-                            }
-                        }
-                    }
-                }
-            } else if (isLoadingMedia && items.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = SapphireBlue)
                 }
-            } else if (items.isEmpty()) {
-                Box(
+                items.isEmpty() -> Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(32.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = "No matching media",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text("No matching media", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = "Adjust filters or tap Refresh in the menu.",
@@ -1069,457 +469,56 @@ fun PhotosScreen(
                         )
                     }
                 }
-            } else {
-                // Main Grid / List Content
-                val showHighlightsHeader = showHighlightsStrip &&
-                    bestShotHighlights.size >= 2 &&
-                    !selectionMode &&
-                    !showSearch &&
-                    filter.query.isEmpty() &&
-                    filter.folderId == "all" &&
-                    filter.selectedFaceProfileId == null &&
-                    !filter.onlySinglePerson &&
-                    filter.typeTab != MediaTypeTab.AUDIO
-
-                Box(
+                else -> Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 ) {
                     if (viewMode == ViewLayoutMode.LIST) {
-                        LazyColumn(
-                            state = listState,
-                            contentPadding = PaddingValues(
-                                start = 12.dp,
-                                end = 12.dp,
-                                top = 4.dp,
-                                bottom = if (selectionMode) 100.dp else 16.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.fillMaxSize()
-                        ) {
-                            if (showHighlightsHeader) {
-                                item(key = "__highlights_strip__") {
-                                    HighlightsMemoryStrip(
-                                        highlights = bestShotHighlights,
-                                        animatePreview = listState.firstVisibleItemIndex == 0 && !listState.isScrollInProgress,
-                                        onOpenBestShots = { onLaunchSlideshow(bestShotHighlights.reversed()) },
-                                        onOpenAutoShortVideo = { onOpenReelStudio(bestShotHighlights) },
-                                        onHide = { showHighlightsStrip = false },
-                                        modifier = Modifier.padding(bottom = 6.dp)
-                                    )
-                                }
-                            }
-                            items(items, key = { it.id }) { item ->
-                                val isSel = selectedIds.contains(item.id)
-                                val activeFaceRemoveKey = if (removeWrongMode && !selectionMode) {
-                                    filter.selectedFaceProfileId?.let { bid ->
-                                        autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
-                                            ?.let { it.linkedProfileId ?: it.clusterId }
-                                            ?: bid
-                                    }
-                                } else null
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            if (isSel) SapphireBlue.copy(alpha = 0.16f)
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .combinedClickable(
-                                            onClick = {
-                                                when {
-                                                    selectionMode -> toggleId(item.id)
-                                                    activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
-                                                    else -> onOpenViewer(item)
-                                                }
-                                            },
-                                            onLongClick = {
-                                                if (activeFaceRemoveKey == null) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    if (!selectionMode) {
-                                                        removeWrongMode = false
-                                                        selectionMode = true
-                                                    }
-                                                    if (!selectedIds.contains(item.id)) {
-                                                        selectedIds.add(item.id)
-                                                    }
-                                                }
-                                            }
-                                        )
-                                        .padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    MediaThumbnailView(
-                                        item = item,
-                                        modifier = Modifier
-                                            .size(56.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                    )
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = item.title,
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${item.bucketName} · ${item.fileExtension.uppercase()} · ${formatBytes(item.sizeBytes)}",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = formatDateShort(item.createdAtMs),
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (selectionMode) {
-                                        Icon(
-                                            imageVector = if (isSel) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
-                                            contentDescription = null,
-                                            tint = if (isSel) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    } else if (activeFaceRemoveKey != null) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = Color(0xFFEF4444),
-                                            modifier = Modifier.size(26.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "Not this person",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        PhotosListContent(
+                            items = items,
+                            listState = listState,
+                            selectionMode = selectionMode,
+                            selectedIds = selectedIds,
+                            activeFaceRemoveKey = activeFaceRemoveKey,
+                            showHighlightsHeader = showHighlightsHeader,
+                            bestShotHighlights = bestShotHighlights,
+                            onHideHighlights = { showHighlightsStrip = false },
+                            onLaunchSlideshow = actions.onLaunchSlideshow,
+                            onOpenReelStudio = actions.onOpenReelStudio,
+                            onToggleId = toggleId,
+                            onEnterSelection = { id ->
+                                removeWrongMode = false
+                                selectionMode = true
+                                if (!selectedIds.contains(id)) selectedIds.add(id)
+                            },
+                            onRejectFaceMatch = actions.onRejectFaceMatch,
+                            onOpenViewer = actions.onOpenViewer
+                        )
                     } else {
-                        // 2-Finger Pinch Gesture + Long-Press Continuous Range Drag Multi-Select on Grid
-                        val density = LocalDensity.current
-                        val latestItems by rememberUpdatedState(items)
-                        val latestSelectionMode by rememberUpdatedState(selectionMode)
-                        val latestRemoveWrongMode by rememberUpdatedState(removeWrongMode)
-                        val latestGridDensity by rememberUpdatedState(gridDensity)
-                        val latestOnSetGridDensity by rememberUpdatedState(onSetGridDensity)
-
-                        var pinchCooldownUntil by remember { mutableStateOf(0L) }
-                        var isDragSelecting by remember { mutableStateOf(false) }
-                        var dragAnchorIndex by remember { mutableIntStateOf(-1) }
-                        var dragLastIndex by remember { mutableIntStateOf(-1) }
-                        var dragSelectAddMode by remember { mutableStateOf(true) }
-                        var preDragSelectedSnapshot by remember { mutableStateOf<Set<String>>(emptySet()) }
-                        var dragPointerY by remember { mutableFloatStateOf(0f) }
-                        var gridViewportHeightPx by remember { mutableFloatStateOf(0f) }
-                        var suppressClickUntilMs by remember { mutableStateOf(0L) }
-
-                        val applyDragRange: (Int, Int) -> Unit = { anchorIdx, currentIdx ->
-                            val curItems = latestItems
-                            if (anchorIdx in curItems.indices && currentIdx in curItems.indices) {
-                                val lo = min(anchorIdx, currentIdx)
-                                val hi = max(anchorIdx, currentIdx)
-                                val nextSet = LinkedHashSet<String>(preDragSelectedSnapshot)
-                                if (dragSelectAddMode) {
-                                    for (idx in lo..hi) {
-                                        nextSet.add(curItems[idx].id)
-                                    }
-                                } else {
-                                    for (idx in lo..hi) {
-                                        nextSet.remove(curItems[idx].id)
-                                    }
-                                }
-                                selectedIds.clear()
-                                selectedIds.addAll(nextSet)
-                            }
-                        }
-
-                        // Auto-scroll smoothly when dragging near top or bottom edges of the grid
-                        val autoScrollZonePx = remember(density) { with(density) { 68.dp.toPx() } }
-                        val maxAutoScrollPx = remember(density) { with(density) { 18.dp.toPx() } }
-                        LaunchedEffect(isDragSelecting) {
-                            while (isDragSelecting) {
-                                val h = gridViewportHeightPx
-                                val y = dragPointerY
-                                val scrollDelta = when {
-                                    h <= 0f -> 0f
-                                    y < autoScrollZonePx -> {
-                                        val strength = ((autoScrollZonePx - y) / autoScrollZonePx).coerceIn(0f, 1f)
-                                        -maxAutoScrollPx * (0.25f + 0.75f * strength)
-                                    }
-                                    y > h - autoScrollZonePx -> {
-                                        val strength = ((y - (h - autoScrollZonePx)) / autoScrollZonePx).coerceIn(0f, 1f)
-                                        maxAutoScrollPx * (0.25f + 0.75f * strength)
-                                    }
-                                    else -> 0f
-                                }
-                                if (scrollDelta != 0f) {
-                                    gridState.scrollBy(scrollDelta)
-                                    val hitIdx = findGridItemIndexAt(
-                                        visibleItems = gridState.layoutInfo.visibleItemsInfo,
-                                        items = latestItems,
-                                        offset = Offset(
-                                            x = gridState.layoutInfo.viewportSize.width * 0.5f,
-                                            y = y.coerceIn(0f, h)
-                                        ),
-                                        beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
-                                        allowNearest = true
-                                    )
-                                    if (hitIdx >= 0 && hitIdx != dragLastIndex && dragAnchorIndex >= 0) {
-                                        dragLastIndex = hitIdx
-                                        applyDragRange(dragAnchorIndex, hitIdx)
-                                    }
-                                }
-                                delay(16L)
-                            }
-                        }
-
-                        LazyVerticalGrid(
-                            state = gridState,
-                            columns = GridCells.Fixed(gridDensity.columns),
-                            contentPadding = PaddingValues(
-                                top = 4.dp,
-                                bottom = if (selectionMode) 104.dp else 16.dp
-                            ),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 6.dp)
-                                .onSizeChanged { gridViewportHeightPx = it.height.toFloat() }
-                                // Non-consuming 2-finger pinch recognizer (yields while drag-selecting!)
-                                .pointerInput(Unit) {
-                                    awaitEachGesture {
-                                        awaitFirstDown(requireUnconsumed = false)
-                                        var zoomAccum = 1f
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val pressed = event.changes.count { it.pressed }
-                                            if (pressed == 0) break
-                                            if (!isDragSelecting && pressed >= 2) {
-                                                val z = event.calculateZoom()
-                                                zoomAccum *= z
-                                                val now = SystemClock.uptimeMillis()
-                                                if (now > pinchCooldownUntil) {
-                                                    val curDensity = latestGridDensity
-                                                    if (zoomAccum > 1.22f) {
-                                                        val target = when (curDensity) {
-                                                            GridDensity.COMPACT_4 -> GridDensity.STANDARD_3
-                                                            GridDensity.STANDARD_3 -> GridDensity.CARDS_2
-                                                            GridDensity.CARDS_2 -> GridDensity.CARDS_2
-                                                        }
-                                                        if (target != curDensity) {
-                                                            latestOnSetGridDensity(target)
-                                                            densityBadgeText = "${target.label} Grid"
-                                                        }
-                                                        pinchCooldownUntil = now + 320L
-                                                        zoomAccum = 1f
-                                                    } else if (zoomAccum < 0.80f) {
-                                                        val target = when (curDensity) {
-                                                            GridDensity.CARDS_2 -> GridDensity.STANDARD_3
-                                                            GridDensity.STANDARD_3 -> GridDensity.COMPACT_4
-                                                            GridDensity.COMPACT_4 -> GridDensity.COMPACT_4
-                                                        }
-                                                        if (target != curDensity) {
-                                                            latestOnSetGridDensity(target)
-                                                            densityBadgeText = "${target.label} Grid"
-                                                        }
-                                                        pinchCooldownUntil = now + 320L
-                                                        zoomAccum = 1f
-                                                    }
-                                                }
-                                                event.changes.forEach { it.consume() }
-                                            }
-                                        }
-                                    }
-                                }
-                                // Long-press + continuous range drag selection (stable Unit key so state changes never cancel mid-drag!)
-                                .pointerInput(Unit) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { startOffset ->
-                                            if (latestRemoveWrongMode) return@detectDragGesturesAfterLongPress
-                                            val curItems = latestItems
-                                            val hitIdx = findGridItemIndexAt(
-                                                visibleItems = gridState.layoutInfo.visibleItemsInfo,
-                                                items = curItems,
-                                                offset = startOffset,
-                                                beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
-                                                allowNearest = false
-                                            )
-                                            if (hitIdx >= 0) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                val hitItem = curItems[hitIdx]
-                                                val alreadySelected = selectedIds.contains(hitItem.id)
-                                                val addMode = !(latestSelectionMode && alreadySelected)
-                                                preDragSelectedSnapshot = selectedIds.toSet()
-                                                dragSelectAddMode = addMode
-                                                dragAnchorIndex = hitIdx
-                                                dragLastIndex = hitIdx
-                                                dragPointerY = startOffset.y
-                                                isDragSelecting = true
-                                                suppressClickUntilMs = SystemClock.uptimeMillis() + 300L
-                                                if (!latestSelectionMode) selectionMode = true
-                                                applyDragRange(hitIdx, hitIdx)
-                                            }
-                                        },
-                                        onDrag = { change, _ ->
-                                            if (!isDragSelecting || dragAnchorIndex < 0) return@detectDragGesturesAfterLongPress
-                                            change.consume()
-                                            dragPointerY = change.position.y
-                                            val hitIdx = findGridItemIndexAt(
-                                                visibleItems = gridState.layoutInfo.visibleItemsInfo,
-                                                items = latestItems,
-                                                offset = change.position,
-                                                beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
-                                                allowNearest = true
-                                            )
-                                            if (hitIdx >= 0 && hitIdx != dragLastIndex) {
-                                                dragLastIndex = hitIdx
-                                                applyDragRange(dragAnchorIndex, hitIdx)
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            isDragSelecting = false
-                                            dragAnchorIndex = -1
-                                            dragLastIndex = -1
-                                            suppressClickUntilMs = SystemClock.uptimeMillis() + 180L
-                                        },
-                                        onDragCancel = {
-                                            isDragSelecting = false
-                                            dragAnchorIndex = -1
-                                            dragLastIndex = -1
-                                            suppressClickUntilMs = SystemClock.uptimeMillis() + 180L
-                                        }
-                                    )
-                                }
-                        ) {
-                            if (showHighlightsHeader) {
-                                item(
-                                    key = "__highlights_strip__",
-                                    span = { GridItemSpan(maxLineSpan) }
-                                ) {
-                                    HighlightsMemoryStrip(
-                                        highlights = bestShotHighlights,
-                                        animatePreview = gridState.firstVisibleItemIndex == 0 && !gridState.isScrollInProgress,
-                                        onOpenBestShots = { onLaunchSlideshow(bestShotHighlights.reversed()) },
-                                        onOpenAutoShortVideo = { onOpenReelStudio(bestShotHighlights) },
-                                        onHide = { showHighlightsStrip = false },
-                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                            items(items, key = { it.id }) { item ->
-                                val isSel = selectedIds.contains(item.id)
-                                val activeFaceRemoveKey = if (removeWrongMode && !selectionMode) {
-                                    filter.selectedFaceProfileId?.let { bid ->
-                                        autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
-                                            ?.let { it.linkedProfileId ?: it.clusterId }
-                                            ?: bid
-                                    }
-                                } else null
-                                Box(
-                                    modifier = Modifier
-                                        .aspectRatio(if (gridDensity == GridDensity.CARDS_2) 0.85f else 1f)
-                                        .clip(RoundedCornerShape(if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp))
-                                        .then(
-                                            when {
-                                                isSel -> Modifier.border(
-                                                    width = 2.5.dp,
-                                                    color = SapphireLight,
-                                                    shape = RoundedCornerShape(if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp)
-                                                )
-                                                activeFaceRemoveKey != null -> Modifier.border(
-                                                    width = 1.5.dp,
-                                                    color = Color(0xFFEF4444).copy(alpha = 0.65f),
-                                                    shape = RoundedCornerShape(if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp)
-                                                )
-                                                else -> Modifier
-                                            }
-                                        )
-                                        .clickable {
-                                            if (isDragSelecting || SystemClock.uptimeMillis() < suppressClickUntilMs) return@clickable
-                                            when {
-                                                selectionMode -> toggleId(item.id)
-                                                activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
-                                                else -> onOpenViewer(item)
-                                            }
-                                        }
-                                ) {
-                                    MediaThumbnailView(
-                                        item = item,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    if (selectionMode) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(5.dp)
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isSel) SapphireBlue else Color.Black.copy(alpha = 0.5f)
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isSel) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Check,
-                                                    contentDescription = null,
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(14.dp)
-                                                )
-                                            }
-                                        }
-                                    } else if (activeFaceRemoveKey != null) {
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(5.dp)
-                                                .size(22.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFFEF4444)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Close,
-                                                contentDescription = "Not this person",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Right-Edge Fast-Scroll Date Scrubber (>= 12 items, hidden while selecting/dragging)
-                        if (items.size >= 12 && !selectionMode && !isDragSelecting) {
-                            val headerOffset = if (showHighlightsHeader) 1 else 0
-                            FastDateScrubber(
-                                items = items,
-                                firstVisibleIndex = (gridState.firstVisibleItemIndex - headerOffset).coerceAtLeast(0),
-                                isScrolling = gridState.isScrollInProgress,
-                                onScrubToIndex = { targetIdx ->
-                                    scope.launch {
-                                        gridState.scrollToItem((targetIdx + headerOffset).coerceAtLeast(0))
-                                    }
-                                },
-                                modifier = Modifier.align(Alignment.CenterEnd)
-                            )
-                        }
+                        PhotosGridContent(
+                            items = items,
+                            gridState = gridState,
+                            gridDensity = gridDensity,
+                            selectionMode = selectionMode,
+                            selectedIds = selectedIds,
+                            activeFaceRemoveKey = activeFaceRemoveKey,
+                            removeWrongMode = removeWrongMode,
+                            showHighlightsHeader = showHighlightsHeader,
+                            bestShotHighlights = bestShotHighlights,
+                            onHideHighlights = { showHighlightsStrip = false },
+                            onLaunchSlideshow = actions.onLaunchSlideshow,
+                            onOpenReelStudio = actions.onOpenReelStudio,
+                            onSetGridDensity = actions.onSetGridDensity,
+                            onDensityBadge = { densityBadgeText = it },
+                            onEnterSelection = { selectionMode = true },
+                            onToggleId = toggleId,
+                            onRejectFaceMatch = actions.onRejectFaceMatch,
+                            onOpenViewer = actions.onOpenViewer
+                        )
                     }
 
-                    // Pinch / Density Floating Toast Pill
-                    androidx.compose.animation.AnimatedVisibility(
+                    AnimatedVisibility(
                         visible = densityBadgeText != null,
                         enter = fadeIn(),
                         exit = fadeOut(),
@@ -1544,8 +543,6 @@ fun PhotosScreen(
             }
         }
 
-        // Smart Single vs Multi Selection Bottom Action Bar
-        val singleSelected = if (selectedItems.size == 1) selectedItems.first() else null
         AnimatedVisibility(
             visible = selectionMode,
             enter = slideInVertically { it } + fadeIn(),
@@ -1554,500 +551,138 @@ fun PhotosScreen(
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp,
-                shadowElevation = 12.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly
-                ) {
-                    if (singleSelected != null) {
-                        if (singleSelected.kind == MediaKind.PHOTO) {
-                            SelectionDockButton(
-                                icon = Icons.Rounded.Edit,
-                                label = "Edit",
-                                enabled = true,
-                                onClick = {
-                                    selectionMode = false
-                                    selectedIds.clear()
-                                    onEditItem(singleSelected)
-                                }
-                            )
-                            SelectionDockButton(
-                                icon = Icons.Rounded.Face,
-                                label = "Face Mask",
-                                enabled = true,
-                                tint = SapphireLight,
-                                onClick = {
-                                    selectionMode = false
-                                    selectedIds.clear()
-                                    onMakeFaceMask(singleSelected)
-                                }
-                            )
-                        } else {
-                            SelectionDockButton(
-                                icon = Icons.Rounded.PlayArrow,
-                                label = "Open",
-                                enabled = true,
-                                tint = SapphireLight,
-                                onClick = {
-                                    selectionMode = false
-                                    selectedIds.clear()
-                                    onOpenViewer(singleSelected)
-                                }
-                            )
-                        }
-                        SelectionDockButton(
-                            icon = Icons.Rounded.Info,
-                            label = "Details",
-                            enabled = true,
-                            onClick = { showSelectedDetailsSheet = true }
-                        )
-                        SelectionDockButton(
-                            icon = Icons.Rounded.Share,
-                            label = "Share",
-                            enabled = true,
-                            onClick = { onShareItems(listOf(singleSelected)) }
-                        )
-                        SelectionDockButton(
-                            icon = Icons.Rounded.MoreVert,
-                            label = "More",
-                            enabled = true,
-                            onClick = { showSelectionMoreSheet = true }
-                        )
-                    } else {
-                        SelectionDockButton(
-                            icon = Icons.Rounded.Slideshow,
-                            label = "Slideshow",
-                            enabled = selectedItems.size > 1,
-                            onClick = { onLaunchSlideshow(selectedItems) }
-                        )
-                        SelectionDockButton(
-                            icon = Icons.Rounded.AutoAwesome,
-                            label = "Short Video",
-                            enabled = selectedItems.size > 1,
-                            tint = SapphireLight,
-                            onClick = { onOpenReelStudio(selectedItems) }
-                        )
-                        SelectionDockButton(
-                            icon = Icons.Rounded.Info,
-                            label = "Details",
-                            enabled = selectedItems.isNotEmpty(),
-                            onClick = { showSelectedDetailsSheet = true }
-                        )
-                        SelectionDockButton(
-                            icon = Icons.Rounded.Share,
-                            label = "Share",
-                            enabled = selectedItems.isNotEmpty(),
-                            onClick = { onShareItems(selectedItems) }
-                        )
-                        SelectionDockButton(
-                            icon = Icons.Rounded.MoreVert,
-                            label = "More",
-                            enabled = selectedItems.isNotEmpty(),
-                            onClick = { showSelectionMoreSheet = true }
-                        )
-                    }
-                }
-            }
+            PhotosSelectionActionBar(
+                selectedItems = selectedItems,
+                onEdit = { item ->
+                    selectionMode = false
+                    selectedIds.clear()
+                    actions.onEditItem(item)
+                },
+                onMakeFaceMask = { item ->
+                    selectionMode = false
+                    selectedIds.clear()
+                    actions.onMakeFaceMask(item)
+                },
+                onOpen = { item ->
+                    selectionMode = false
+                    selectedIds.clear()
+                    actions.onOpenViewer(item)
+                },
+                onSlideshow = { actions.onLaunchSlideshow(selectedItems) },
+                onShortVideo = { actions.onOpenReelStudio(selectedItems) },
+                onDetails = { showSelectedDetailsSheet = true },
+                onShare = { actions.onShareItems(selectedItems) },
+                onMore = { showSelectionMoreSheet = true }
+            )
         }
 
-        // Dynamic Compact Top-Right Anchored Menu Popover
-        TopRightPopoverMenu(
+        PhotosOptionsPopover(
             expanded = showOptionsPopover,
+            expandedSection = expandedSection,
+            onChangeExpandedSection = { expandedSection = it },
             onDismiss = {
                 showOptionsPopover = false
                 expandedSection = PhotosPopoverSection.NONE
             },
-            width = 272.dp,
-            topOffset = 50.dp
-        ) {
-            // Top quick-action strip (Select, Theme, conditional Reset)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                PopoverQuickTile(
-                    icon = Icons.Rounded.SelectAll,
-                    label = "Select",
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        showOptionsPopover = false
-                        expandedSection = PhotosPopoverSection.NONE
-                        selectionMode = true
-                    }
-                )
-                PopoverQuickTile(
-                    icon = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
-                    label = if (darkMode) "Dark" else "Light",
-                    active = darkMode,
-                    tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
-                    modifier = Modifier.weight(1f),
-                    onClick = onToggleDarkMode
-                )
-                if (filter.hasNonDefaultOptions) {
-                    PopoverQuickTile(
-                        icon = Icons.Rounded.RestartAlt,
-                        label = "Reset",
-                        tint = Color(0xFFF43F5E),
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            onUpdateFilter {
-                                it.copy(
-                                    sortOrder = SortOrder.NEWEST,
-                                    orientation = OrientationFilter.ALL,
-                                    folderId = "all",
-                                    onlySinglePerson = false,
-                                    selectedFaceProfileId = null
-                                )
-                            }
-                            expandedSection = PhotosPopoverSection.NONE
-                        }
-                    )
-                }
+            darkMode = darkMode,
+            gridDensity = gridDensity,
+            filter = filter,
+            folders = folders,
+            activeFolderName = activeFolderName,
+            canShowHighlights = !showHighlightsStrip && bestShotHighlights.size >= 2,
+            onSelectMode = {
+                showOptionsPopover = false
+                expandedSection = PhotosPopoverSection.NONE
+                selectionMode = true
+            },
+            onToggleDarkMode = actions.onToggleDarkMode,
+            onUpdateFilter = actions.onUpdateFilter,
+            onSelectGridDensity = { opt ->
+                viewMode = ViewLayoutMode.GRID
+                actions.onSetGridDensity(opt)
+            },
+            onShowHighlights = {
+                showHighlightsStrip = true
+                showOptionsPopover = false
+                expandedSection = PhotosPopoverSection.NONE
             }
-
-            // Live 1-tap Grid Density segmented bar
-            PopoverSegmentBar(
-                options = GridDensity.entries,
-                selected = gridDensity,
-                labelFor = { it.label },
-                onSelect = { opt ->
-                    viewMode = ViewLayoutMode.GRID
-                    onSetGridDensity(opt)
-                }
-            )
-
-            // Live 1-tap Orientation segmented bar
-            PopoverSegmentBar(
-                options = OrientationFilter.entries,
-                selected = filter.orientation,
-                labelFor = { it.label },
-                onSelect = { opt ->
-                    onUpdateFilter { it.copy(orientation = opt) }
-                }
-            )
-
-            if (!showHighlightsStrip && bestShotHighlights.size >= 2) {
-                PopoverActionRow(
-                    icon = Icons.Rounded.AutoAwesome,
-                    label = "Show Highlights",
-                    valueText = "Best Shots",
-                    iconTint = SapphireLight,
-                    onClick = {
-                        showHighlightsStrip = true
-                        showOptionsPopover = false
-                        expandedSection = PhotosPopoverSection.NONE
-                    }
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-
-            // Inline Sort Accordion
-            PopoverActionRow(
-                icon = Icons.Rounded.Sort,
-                label = "Sort",
-                valueText = when (filter.sortOrder) {
-                    SortOrder.NEWEST -> "Newest"
-                    SortOrder.OLDEST -> "Oldest"
-                    SortOrder.LARGEST -> "Largest"
-                    SortOrder.NAME_AZ -> "A–Z"
-                },
-                trailingIcon = if (expandedSection == PhotosPopoverSection.SORT) {
-                    Icons.Rounded.KeyboardArrowUp
-                } else {
-                    Icons.Rounded.KeyboardArrowDown
-                },
-                onClick = {
-                    expandedSection = if (expandedSection == PhotosPopoverSection.SORT) {
-                        PhotosPopoverSection.NONE
-                    } else {
-                        PhotosPopoverSection.SORT
-                    }
-                }
-            )
-
-            if (expandedSection == PhotosPopoverSection.SORT) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    SortOrder.entries.chunked(2).forEach { rowOpts ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            rowOpts.forEach { opt ->
-                                val isSel = filter.sortOrder == opt
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isSel) SapphireBlue else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            onUpdateFilter { it.copy(sortOrder = opt) }
-                                            expandedSection = PhotosPopoverSection.NONE
-                                        }
-                                ) {
-                                    Text(
-                                        text = when (opt) {
-                                            SortOrder.NEWEST -> "Newest"
-                                            SortOrder.OLDEST -> "Oldest"
-                                            SortOrder.LARGEST -> "Largest"
-                                            SortOrder.NAME_AZ -> "Name A–Z"
-                                        },
-                                        fontSize = 11.sp,
-                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Inline Album / Folder Accordion
-            PopoverActionRow(
-                icon = Icons.Rounded.Folder,
-                label = "Album",
-                valueText = activeFolderName,
-                trailingIcon = if (expandedSection == PhotosPopoverSection.ALBUM) {
-                    Icons.Rounded.KeyboardArrowUp
-                } else {
-                    Icons.Rounded.KeyboardArrowDown
-                },
-                onClick = {
-                    expandedSection = if (expandedSection == PhotosPopoverSection.ALBUM) {
-                        PhotosPopoverSection.NONE
-                    } else {
-                        PhotosPopoverSection.ALBUM
-                    }
-                }
-            )
-
-            if (expandedSection == PhotosPopoverSection.ALBUM) {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 172.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                ) {
-                    item {
-                        PopoverActionRow(
-                            icon = Icons.Rounded.PhotoLibrary,
-                            label = "All Media",
-                            valueText = if (filter.folderId == "all") "Active" else null,
-                            iconTint = if (filter.folderId == "all") SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                            onClick = {
-                                onUpdateFilter { it.copy(folderId = "all") }
-                                expandedSection = PhotosPopoverSection.NONE
-                                showOptionsPopover = false
-                            }
-                        )
-                    }
-                    items(folders, key = { it.id }) { folder ->
-                        val active = filter.folderId == folder.id
-                        PopoverActionRow(
-                            icon = Icons.Rounded.Folder,
-                            label = folder.name,
-                            valueText = if (active) "Active" else null,
-                            iconTint = if (active) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
-                            onClick = {
-                                onUpdateFilter { it.copy(folderId = folder.id) }
-                                expandedSection = PhotosPopoverSection.NONE
-                                showOptionsPopover = false
-                            }
-                        )
-                    }
-                }
-            }
-        }
+        )
     }
 
-    // Context-Aware Selection "More Actions" Bottom Sheet (Single vs Multiple)
     if (showSelectionMoreSheet && selectedItems.isNotEmpty()) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val singleItem = if (selectedItems.size == 1) selectedItems.first() else null
-        ModalBottomSheet(
-            onDismissRequest = { showSelectionMoreSheet = false },
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SectionGroupCard {
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Favorite,
-                        label = if (singleItem != null) {
-                            if (singleItem.isFavorite) "Remove from Favorites" else "Add to Favorites"
-                        } else {
-                            "Toggle Favorite (${selectedItems.size})"
-                        },
-                        iconTint = Color(0xFFF43F5E),
-                        onClick = {
-                            onToggleFavorite(selectedIds.toList())
-                            showSelectionMoreSheet = false
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.DriveFileMove,
-                        label = "Move to Folder",
-                        onClick = {
-                            showSelectionMoreSheet = false
-                            showMoveSheet = true
-                        }
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Lock,
-                        label = "Move to Private Vault",
-                        iconTint = SapphireLight,
-                        onClick = {
-                            onVaultItems(selectedIds.toList())
-                            showSelectionMoreSheet = false
-                            selectionMode = false
-                            selectedIds.clear()
-                        }
-                    )
-                    if (singleItem != null && singleItem.kind == MediaKind.PHOTO) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                        SheetMenuRow(
-                            icon = Icons.Rounded.Wallpaper,
-                            label = "Set as Wallpaper",
-                            onClick = {
-                                showSelectionMoreSheet = false
-                                onSetAsWallpaper(singleItem)
-                            }
-                        )
-                    } else if (singleItem == null) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                        SheetMenuRow(
-                            icon = Icons.Rounded.Archive,
-                            label = "Export ${selectedItems.size} Files as ZIP",
-                            onClick = {
-                                onSaveZip(selectedItems)
-                                showSelectionMoreSheet = false
-                            }
-                        )
-                    }
-                }
-
-                SectionGroupCard {
-                    SheetMenuRow(
-                        icon = Icons.Rounded.Delete,
-                        label = if (singleItem != null) "Delete Photo" else "Delete Selected (${selectedItems.size})",
-                        iconTint = MaterialTheme.colorScheme.error,
-                        labelColor = MaterialTheme.colorScheme.error,
-                        onClick = {
-                            onDeleteItems(selectedItems)
-                            showSelectionMoreSheet = false
-                            selectionMode = false
-                            selectedIds.clear()
-                        }
-                    )
-                }
+        PhotosSelectionMoreSheet(
+            selectedItems = selectedItems,
+            onDismiss = { showSelectionMoreSheet = false },
+            onToggleFavorite = {
+                actions.onToggleFavorite(selectedIds.toList())
+                showSelectionMoreSheet = false
+            },
+            onOpenMove = {
+                showSelectionMoreSheet = false
+                showMoveSheet = true
+            },
+            onMoveToVault = {
+                actions.onVaultItems(selectedIds.toList())
+                showSelectionMoreSheet = false
+                selectionMode = false
+                selectedIds.clear()
+            },
+            onSetAsWallpaper = { item ->
+                showSelectionMoreSheet = false
+                actions.onSetAsWallpaper(item)
+            },
+            onSaveZip = {
+                actions.onSaveZip(selectedItems)
+                showSelectionMoreSheet = false
+            },
+            onDelete = {
+                actions.onDeleteItems(selectedItems)
+                showSelectionMoreSheet = false
+                selectionMode = false
+                selectedIds.clear()
             }
-        }
+        )
     }
 
-    // Move to Folder Sheet
     if (showMoveSheet) {
-        val customFolders = folders.filter { !it.isDeviceBucket }
-        ModalBottomSheet(
-            onDismissRequest = { showMoveSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp)
-                    .padding(bottom = 18.dp)
-            ) {
-                Text("Move ${selectedItems.size} item(s) to Folder", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                SectionGroupCard {
-                    SheetMenuRow(
-                        icon = Icons.Rounded.PhotoLibrary,
-                        label = "Main Library (Unassign Custom Folder)",
-                        showChevron = false,
-                        onClick = {
-                            onMoveToFolder(selectedIds.toList(), "all")
-                            showMoveSheet = false
-                            selectionMode = false
-                            selectedIds.clear()
-                        }
-                    )
-                    customFolders.forEach { folder ->
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
-                        SheetMenuRow(
-                            icon = Icons.Rounded.Folder,
-                            label = folder.name,
-                            showChevron = false,
-                            onClick = {
-                                onMoveToFolder(selectedIds.toList(), folder.id)
-                                showMoveSheet = false
-                                selectionMode = false
-                                selectedIds.clear()
-                            }
-                        )
-                    }
-                }
+        PhotosMoveToFolderSheet(
+            selectedCount = selectedItems.size,
+            folders = folders,
+            onDismiss = { showMoveSheet = false },
+            onMoveToFolder = { fid ->
+                actions.onMoveToFolder(selectedIds.toList(), fid)
+                showMoveSheet = false
+                selectionMode = false
+                selectedIds.clear()
             }
-        }
+        )
     }
 
-    // Context-Aware Selected Files Sheet (Single vs Multi)
     if (showSelectedDetailsSheet && selectedItems.isNotEmpty()) {
         val singleForDetails = selectedItems.singleOrNull()
         SelectedDetailsBottomSheet(
             items = selectedItems,
             onDismiss = { showSelectedDetailsSheet = false },
-            onLaunchSlideshow = { onLaunchSlideshow(selectedItems) },
-            onCreateShortVideo = { onOpenReelStudio(selectedItems) },
+            onLaunchSlideshow = { actions.onLaunchSlideshow(selectedItems) },
+            onCreateShortVideo = { actions.onOpenReelStudio(selectedItems) },
             onEditSingle = if (singleForDetails?.kind == MediaKind.PHOTO) {
                 {
                     selectionMode = false
                     selectedIds.clear()
-                    onEditItem(singleForDetails)
+                    actions.onEditItem(singleForDetails)
                 }
             } else null,
             onMakeFaceMaskSingle = if (singleForDetails?.kind == MediaKind.PHOTO) {
                 {
                     selectionMode = false
                     selectedIds.clear()
-                    onMakeFaceMask(singleForDetails)
+                    actions.onMakeFaceMask(singleForDetails)
                 }
             } else null,
-            onSaveZip = { onSaveZip(selectedItems) },
-            onShare = { onShareItems(selectedItems) },
-            onNotify = onNotify
+            onSaveZip = { actions.onSaveZip(selectedItems) },
+            onShare = { actions.onShareItems(selectedItems) },
+            onNotify = actions.onNotify
         )
-    }
-
-    LaunchedEffect(filter.selectedFaceProfileId) {
-        removeWrongMode = false
-        dismissedInlineCompareForId = null
-        if (filter.selectedFaceProfileId == null && showIdentifyFacesSheet) {
-            showIdentifyFacesSheet = false
-        }
     }
 
     if (showIdentifyFacesSheet) {
@@ -2066,11 +701,11 @@ fun PhotosScreen(
                 isScanningFaces = isScanningFaces,
                 scanProgress = faceScanProgress,
                 onDismiss = { showIdentifyFacesSheet = false },
-                onScanAllFaces = { onScanGalleryFaces(true) },
-                onConfirmFaceMatch = onConfirmFaceMatch,
-                onRejectFaceMatch = onRejectFaceMatch,
-                onMergeClusters = onMergeFaceClusters,
-                onRejectClusterMerge = onRejectClusterMerge,
+                onScanAllFaces = { actions.onScanGalleryFaces(true) },
+                onConfirmFaceMatch = actions.onConfirmFaceMatch,
+                onRejectFaceMatch = actions.onRejectFaceMatch,
+                onMergeClusters = actions.onMergeFaceClusters,
+                onRejectClusterMerge = actions.onRejectClusterMerge,
                 onRenameBubble = { bubble ->
                     bubbleNameDraft = if (bubble.linkedProfileId != null) bubble.label else ""
                     namingBubble = bubble
@@ -2079,16 +714,1508 @@ fun PhotosScreen(
         }
     }
 
-    peekMediaItem?.let { peek ->
-        AlertDialog(
-            onDismissRequest = { peekMediaItem = null },
-            title = {
+    PhotosDialogs(
+        peekMediaItem = peekMediaItem,
+        onDismissPeek = { peekMediaItem = null },
+        namingBubble = namingBubble,
+        bubbleNameDraft = bubbleNameDraft,
+        onNameDraftChange = { bubbleNameDraft = it },
+        onSaveBubbleName = { target ->
+            val finalName = bubbleNameDraft.trim().ifEmpty { target.label }
+            actions.onPromoteClusterToProfile(target.clusterId, finalName)
+            namingBubble = null
+        },
+        onDismissNaming = { namingBubble = null }
+    )
+}
+
+@Composable
+private fun PhotosTopHeader(
+    activeFolderName: String,
+    itemCount: Int,
+    folderFiltered: Boolean,
+    selectionMode: Boolean,
+    selectedCount: Int,
+    viewMode: ViewLayoutMode,
+    gridDensity: GridDensity,
+    showSearch: Boolean,
+    queryActive: Boolean,
+    optionsActive: Boolean,
+    onExitFolder: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onDoneSelecting: () -> Unit,
+    onGridClick: () -> Unit,
+    onListClick: () -> Unit,
+    onSlideshowClick: () -> Unit,
+    onReelClick: () -> Unit,
+    onSearchToggle: () -> Unit,
+    onOptionsToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!selectionMode && folderFiltered) {
+            TopHeaderIconButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
+                active = false,
+                onClick = onExitFolder
+            )
+            Spacer(Modifier.width(4.dp))
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (selectionMode) "$selectedCount Selected" else activeFolderName,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (selectionMode) {
+                    "Drag across tiles to select more"
+                } else {
+                    "$itemCount items${if (folderFiltered) " · Filtered" else ""}"
+                },
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (selectionMode) {
+            TextButton(onClick = onToggleSelectAll) {
+                Text(if (selectedCount == itemCount && itemCount > 0) "None" else "All", fontSize = 13.sp)
+            }
+            Surface(
+                color = SapphireBlue,
+                shape = CircleShape,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = onDoneSelecting)
+            ) {
                 Text(
-                    text = peek.title,
+                    text = "Done",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TopHeaderIconButton(
+                    icon = Icons.Rounded.GridView,
+                    contentDescription = "Grid view",
+                    active = viewMode == ViewLayoutMode.GRID,
+                    onClick = onGridClick
+                )
+                TopHeaderIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ViewList,
+                    contentDescription = "List view",
+                    active = viewMode == ViewLayoutMode.LIST,
+                    onClick = onListClick
+                )
+                TopHeaderIconButton(
+                    icon = Icons.Rounded.Slideshow,
+                    contentDescription = "Slideshow",
+                    active = false,
+                    onClick = onSlideshowClick
+                )
+                TopHeaderIconButton(
+                    icon = Icons.Rounded.AutoAwesome,
+                    contentDescription = "Best Shots Short Video",
+                    active = false,
+                    tint = SapphireLight,
+                    onClick = onReelClick
+                )
+                TopHeaderIconButton(
+                    icon = Icons.Rounded.Search,
+                    contentDescription = "Search",
+                    active = showSearch || queryActive,
+                    onClick = onSearchToggle
+                )
+                TopHeaderIconButton(
+                    icon = Icons.Rounded.MoreVert,
+                    contentDescription = "Gallery options",
+                    active = optionsActive,
+                    onClick = onOptionsToggle
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosSearchAndFilterStrip(
+    filter: GalleryFilterState,
+    showSearch: Boolean,
+    onQueryChange: (String) -> Unit,
+    onCloseSearch: () -> Unit,
+    onSelectTypeTab: (MediaTypeTab) -> Unit
+) {
+    AnimatedVisibility(visible = showSearch || filter.query.isNotEmpty()) {
+        OutlinedTextField(
+            value = filter.query,
+            onValueChange = onQueryChange,
+            placeholder = { Text("Search photos, videos, albums...", fontSize = 13.sp) },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                IconButton(onClick = onCloseSearch) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close search", modifier = Modifier.size(18.dp))
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 8.dp)
+        )
+    }
+
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        items(MediaTypeTab.entries) { tab ->
+            val selected = filter.typeTab == tab
+            Surface(
+                shape = CircleShape,
+                color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceVariant,
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onSelectTypeTab(tab) }
+            ) {
+                Text(
+                    text = tab.label,
+                    color = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosPeopleSearchStrip(
+    autoFaceBubbles: List<AutoFaceBubble>,
+    filter: GalleryFilterState,
+    matchedItemCount: Int,
+    isScanningFaces: Boolean,
+    faceScanProgress: Pair<Int, Int>,
+    faceIdentifyCandidates: List<FaceIdentifyCandidate>,
+    clusterMergeSuggestions: List<FaceClusterMergeSuggestion>,
+    removeWrongMode: Boolean,
+    dismissedInlineCompareForId: String?,
+    onUpdateFilter: ((GalleryFilterState) -> GalleryFilterState) -> Unit,
+    onOpenCompare: () -> Unit,
+    onToggleRemoveWrong: () -> Unit,
+    onDismissInlineCompare: (String) -> Unit,
+    onStartNameBubble: (AutoFaceBubble) -> Unit,
+    onPeekMedia: (MediaItem) -> Unit,
+    onPromoteClusterToProfile: (String, String) -> String?,
+    onOpenPersonEveryAngle: (String) -> Unit,
+    onConfirmFaceMatch: (String, String) -> Unit,
+    onRejectFaceMatch: (String, String) -> Unit,
+    onMergeFaceClusters: (String, String) -> Unit,
+    onRejectClusterMerge: (String, String) -> Unit
+) {
+    val selectedBubble = remember(autoFaceBubbles, filter.selectedFaceProfileId) {
+        val bid = filter.selectedFaceProfileId ?: return@remember null
+        autoFaceBubbles.find { it.clusterId == bid || it.linkedProfileId == bid }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp, bottom = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(text = "People", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+            if (isScanningFaces) {
+                CircularProgressIndicator(
+                    color = SapphireLight,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "Finding ${faceScanProgress.first}/${faceScanProgress.second}",
+                    fontSize = 11.sp,
+                    color = SapphireLight,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Text(
+                    text = if (autoFaceBubbles.isEmpty()) "No faces yet" else "${autoFaceBubbles.size} found",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        if (autoFaceBubbles.isEmpty()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items(4) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Rounded.Face,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = if (isScanningFaces) "Scanning" else "Person",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        )
+                    }
+                }
+            }
+        } else {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(autoFaceBubbles, key = { it.clusterId }) { bubble ->
+                    val active = filter.selectedFaceProfileId == bubble.clusterId ||
+                        (bubble.linkedProfileId != null && filter.selectedFaceProfileId == bubble.linkedProfileId)
+                    FaceBubbleAvatar(
+                        bubble = bubble,
+                        selected = active,
+                        onClick = {
+                            onUpdateFilter {
+                                if (active) it.copy(selectedFaceProfileId = null, onlySinglePerson = false)
+                                else it.copy(selectedFaceProfileId = bubble.clusterId)
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        if (selectedBubble != null) {
+            PhotosSelectedBubbleBar(
+                selectedBubble = selectedBubble,
+                matchedItemCount = matchedItemCount,
+                soloActive = filter.onlySinglePerson,
+                compareCount = faceIdentifyCandidates.size + clusterMergeSuggestions.size,
+                removeWrongMode = removeWrongMode,
+                onNameClick = { onStartNameBubble(selectedBubble) },
+                onToggleSolo = { onUpdateFilter { it.copy(onlySinglePerson = !it.onlySinglePerson) } },
+                onOpenCompare = onOpenCompare,
+                onToggleRemoveWrong = onToggleRemoveWrong,
+                onOpenMasks = {
+                    val pid = selectedBubble.linkedProfileId
+                        ?: onPromoteClusterToProfile(selectedBubble.clusterId, selectedBubble.label)
+                    if (pid != null) onOpenPersonEveryAngle(pid)
+                }
+            )
+
+            val nextCand = faceIdentifyCandidates.firstOrNull()
+            val nextMerge = if (nextCand == null) clusterMergeSuggestions.firstOrNull() else null
+            if (dismissedInlineCompareForId != selectedBubble.clusterId && (nextCand != null || nextMerge != null)) {
+                PhotosInlineCompareCard(
+                    selectedBubble = selectedBubble,
+                    nextCand = nextCand,
+                    nextMerge = nextMerge,
+                    onDismiss = { onDismissInlineCompare(selectedBubble.clusterId) },
+                    onPeekMedia = onPeekMedia,
+                    onConfirmFaceMatch = onConfirmFaceMatch,
+                    onRejectFaceMatch = onRejectFaceMatch,
+                    onMergeFaceClusters = onMergeFaceClusters,
+                    onRejectClusterMerge = onRejectClusterMerge
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosSelectedBubbleBar(
+    selectedBubble: AutoFaceBubble,
+    matchedItemCount: Int,
+    soloActive: Boolean,
+    compareCount: Int,
+    removeWrongMode: Boolean,
+    onNameClick: () -> Unit,
+    onToggleSolo: () -> Unit,
+    onOpenCompare: () -> Unit,
+    onToggleRemoveWrong: () -> Unit,
+    onOpenMasks: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = SapphireBlue.copy(alpha = 0.12f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = when {
+                        removeWrongMode -> "Tap any wrong photo below to remove"
+                        soloActive -> "${selectedBubble.label} · $matchedItemCount solo photo(s)"
+                        else -> "${selectedBubble.label} · $matchedItemCount photo(s)"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (removeWrongMode) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    fontSize = 15.sp
+                    modifier = Modifier.weight(1f)
                 )
+                if (selectedBubble.linkedProfileId == null && !removeWrongMode) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onNameClick)
+                    ) {
+                        Text(
+                            text = "Name",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                FaceActionChip(
+                    icon = Icons.Rounded.Person,
+                    label = "Only Person",
+                    active = soloActive,
+                    activeColor = SapphireBlue,
+                    inactiveIconTint = SapphireLight,
+                    onClick = onToggleSolo
+                )
+                FaceActionChip(
+                    icon = Icons.Rounded.Group,
+                    label = if (compareCount > 0) "Compare ($compareCount)" else "Compare",
+                    active = false,
+                    activeColor = SapphireBlue,
+                    inactiveIconTint = SapphireLight,
+                    onClick = onOpenCompare
+                )
+                FaceActionChip(
+                    icon = Icons.Rounded.Close,
+                    label = if (removeWrongMode) "Done" else "Not them",
+                    active = removeWrongMode,
+                    activeColor = Color(0xFFEF4444),
+                    inactiveIconTint = Color(0xFFEF4444),
+                    onClick = onToggleRemoveWrong
+                )
+                FaceActionChip(
+                    icon = Icons.Rounded.AutoAwesome,
+                    label = "Masks",
+                    active = true,
+                    activeColor = SapphireBlue,
+                    inactiveIconTint = SapphireLight,
+                    onClick = onOpenMasks
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FaceActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    inactiveIconTint: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = CircleShape,
+        color = if (active) activeColor else MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .clip(CircleShape)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) Color.White else inactiveIconTint,
+                modifier = Modifier.size(13.dp)
+            )
+            Text(
+                text = label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotosInlineCompareCard(
+    selectedBubble: AutoFaceBubble,
+    nextCand: FaceIdentifyCandidate?,
+    nextMerge: FaceClusterMergeSuggestion?,
+    onDismiss: () -> Unit,
+    onPeekMedia: (MediaItem) -> Unit,
+    onConfirmFaceMatch: (String, String) -> Unit,
+    onRejectFaceMatch: (String, String) -> Unit,
+    onMergeFaceClusters: (String, String) -> Unit,
+    onRejectClusterMerge: (String, String) -> Unit
+) {
+    val similarityPct = ((nextCand?.similarity ?: nextMerge?.similarity ?: 0f) * 100f).roundToInt()
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 3.dp)
+            .border(
+                width = 1.dp,
+                color = SapphireLight.copy(alpha = 0.25f),
+                shape = RoundedCornerShape(14.dp)
+            )
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Is this the same person?",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(shape = CircleShape, color = SapphireBlue.copy(alpha = 0.16f)) {
+                    Text(
+                        text = "$similarityPct% match",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SapphireLight,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Hide comparison",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onDismiss)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    IdentifyFaceThumb(path = selectedBubble.thumbPath, label = selectedBubble.label, sizeDp = 50)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = selectedBubble.label,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Text(
+                    text = "vs",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (nextCand != null) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { onPeekMedia(nextCand.mediaItem) }
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        IdentifyFaceThumb(path = nextCand.faceThumbPath, label = "Candidate", sizeDp = 50)
+                        Spacer(Modifier.height(3.dp))
+                        Text(text = "Tap face to peek", fontSize = 10.sp, color = SapphireLight)
+                    }
+                } else if (nextMerge != null) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IdentifyFaceThumb(path = nextMerge.secondary.thumbPath, label = nextMerge.secondary.label, sizeDp = 50)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "${nextMerge.secondary.label} (${nextMerge.secondary.photoCount})",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        if (nextCand != null) {
+                            onRejectFaceMatch(nextCand.targetClusterId, nextCand.mediaItem.id)
+                        } else if (nextMerge != null) {
+                            onRejectClusterMerge(nextMerge.secondary.clusterId, nextMerge.primary.clusterId)
+                        }
+                    },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = null, tint = Color(0xFFEF4444), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Different", fontSize = 12.sp)
+                }
+                Button(
+                    onClick = {
+                        if (nextCand != null) {
+                            onConfirmFaceMatch(nextCand.targetClusterId, nextCand.mediaItem.id)
+                        } else if (nextMerge != null) {
+                            onMergeFaceClusters(nextMerge.secondary.clusterId, nextMerge.primary.clusterId)
+                        }
+                    },
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(text = if (nextCand != null) "Same" else "Same (Merge)", fontSize = 12.sp, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosPermissionBanner(
+    onRequestPermissions: () -> Unit,
+    onOpenAppSettings: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        SectionGroupCard(modifier = Modifier.padding(4.dp)) {
+            Column(
+                modifier = Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.PhotoLibrary,
+                    contentDescription = null,
+                    tint = SapphireLight,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("Allow Photo & Video Access", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Grant storage access so SmritiNilay can display your device photos, videos, albums, and create Best Shots reels offline.",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = onRequestPermissions,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Allow Full Media Access")
+                }
+                TextButton(onClick = onOpenAppSettings) {
+                    Text("Open Android App Settings", fontSize = 12.sp)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PhotosListContent(
+    items: List<MediaItem>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    selectionMode: Boolean,
+    selectedIds: List<String>,
+    activeFaceRemoveKey: String?,
+    showHighlightsHeader: Boolean,
+    bestShotHighlights: List<MediaItem>,
+    onHideHighlights: () -> Unit,
+    onLaunchSlideshow: (List<MediaItem>) -> Unit,
+    onOpenReelStudio: (List<MediaItem>?) -> Unit,
+    onToggleId: (String) -> Unit,
+    onEnterSelection: (String) -> Unit,
+    onRejectFaceMatch: (String, String) -> Unit,
+    onOpenViewer: (MediaItem) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    LazyColumn(
+        state = listState,
+        contentPadding = PaddingValues(
+            start = 12.dp,
+            end = 12.dp,
+            top = 4.dp,
+            bottom = if (selectionMode) 100.dp else 16.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        if (showHighlightsHeader) {
+            item(key = "__highlights_strip__") {
+                HighlightsMemoryStrip(
+                    highlights = bestShotHighlights,
+                    animatePreview = listState.firstVisibleItemIndex == 0 && !listState.isScrollInProgress,
+                    onOpenBestShots = { onLaunchSlideshow(bestShotHighlights.reversed()) },
+                    onOpenAutoShortVideo = { onOpenReelStudio(bestShotHighlights) },
+                    onHide = onHideHighlights,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+            }
+        }
+        items(items, key = { it.id }) { item ->
+            val isSel = selectedIds.contains(item.id)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (isSel) SapphireBlue.copy(alpha = 0.16f)
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .combinedClickable(
+                        onClick = {
+                            when {
+                                selectionMode -> onToggleId(item.id)
+                                activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
+                                else -> onOpenViewer(item)
+                            }
+                        },
+                        onLongClick = {
+                            if (activeFaceRemoveKey == null) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onEnterSelection(item.id)
+                            }
+                        }
+                    )
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MediaThumbnailView(
+                    item = item,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${item.bucketName} · ${item.fileExtension.uppercase()} · ${formatBytes(item.sizeBytes)}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = formatDateShort(item.createdAtMs),
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (selectionMode) {
+                    Icon(
+                        imageVector = if (isSel) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                        contentDescription = null,
+                        tint = if (isSel) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else if (activeFaceRemoveKey != null) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFFEF4444),
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Not this person",
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosGridContent(
+    items: List<MediaItem>,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+    gridDensity: GridDensity,
+    selectionMode: Boolean,
+    selectedIds: androidx.compose.runtime.snapshots.SnapshotStateList<String>,
+    activeFaceRemoveKey: String?,
+    removeWrongMode: Boolean,
+    showHighlightsHeader: Boolean,
+    bestShotHighlights: List<MediaItem>,
+    onHideHighlights: () -> Unit,
+    onLaunchSlideshow: (List<MediaItem>) -> Unit,
+    onOpenReelStudio: (List<MediaItem>?) -> Unit,
+    onSetGridDensity: (GridDensity) -> Unit,
+    onDensityBadge: (String) -> Unit,
+    onEnterSelection: () -> Unit,
+    onToggleId: (String) -> Unit,
+    onRejectFaceMatch: (String, String) -> Unit,
+    onOpenViewer: (MediaItem) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+
+    val latestItems by rememberUpdatedState(items)
+    val latestSelectionMode by rememberUpdatedState(selectionMode)
+    val latestRemoveWrongMode by rememberUpdatedState(removeWrongMode)
+    val latestGridDensity by rememberUpdatedState(gridDensity)
+    val latestOnSetGridDensity by rememberUpdatedState(onSetGridDensity)
+
+    var pinchCooldownUntil by remember { mutableStateOf(0L) }
+    var isDragSelecting by remember { mutableStateOf(false) }
+    var dragAnchorIndex by remember { mutableIntStateOf(-1) }
+    var dragLastIndex by remember { mutableIntStateOf(-1) }
+    var dragSelectAddMode by remember { mutableStateOf(true) }
+    var preDragSelectedSnapshot by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var dragPointerY by remember { mutableFloatStateOf(0f) }
+    var gridViewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var suppressClickUntilMs by remember { mutableStateOf(0L) }
+
+    val applyDragRange: (Int, Int) -> Unit = { anchorIdx, currentIdx ->
+        val curItems = latestItems
+        if (anchorIdx in curItems.indices && currentIdx in curItems.indices) {
+            val lo = min(anchorIdx, currentIdx)
+            val hi = max(anchorIdx, currentIdx)
+            val nextSet = LinkedHashSet<String>(preDragSelectedSnapshot)
+            if (dragSelectAddMode) {
+                for (idx in lo..hi) nextSet.add(curItems[idx].id)
+            } else {
+                for (idx in lo..hi) nextSet.remove(curItems[idx].id)
+            }
+            selectedIds.clear()
+            selectedIds.addAll(nextSet)
+        }
+    }
+
+    val autoScrollZonePx = remember(density) { with(density) { 68.dp.toPx() } }
+    val maxAutoScrollPx = remember(density) { with(density) { 18.dp.toPx() } }
+    LaunchedEffect(isDragSelecting) {
+        while (isDragSelecting) {
+            val h = gridViewportHeightPx
+            val y = dragPointerY
+            val scrollDelta = when {
+                h <= 0f -> 0f
+                y < autoScrollZonePx -> {
+                    val strength = ((autoScrollZonePx - y) / autoScrollZonePx).coerceIn(0f, 1f)
+                    -maxAutoScrollPx * (0.25f + 0.75f * strength)
+                }
+                y > h - autoScrollZonePx -> {
+                    val strength = ((y - (h - autoScrollZonePx)) / autoScrollZonePx).coerceIn(0f, 1f)
+                    maxAutoScrollPx * (0.25f + 0.75f * strength)
+                }
+                else -> 0f
+            }
+            if (scrollDelta != 0f) {
+                gridState.scrollBy(scrollDelta)
+                val hitIdx = findGridItemIndexAt(
+                    visibleItems = gridState.layoutInfo.visibleItemsInfo,
+                    items = latestItems,
+                    offset = Offset(
+                        x = gridState.layoutInfo.viewportSize.width * 0.5f,
+                        y = y.coerceIn(0f, h)
+                    ),
+                    beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
+                    allowNearest = true
+                )
+                if (hitIdx >= 0 && hitIdx != dragLastIndex && dragAnchorIndex >= 0) {
+                    dragLastIndex = hitIdx
+                    applyDragRange(dragAnchorIndex, hitIdx)
+                }
+            }
+            delay(16L)
+        }
+    }
+
+    val cornerRadius = if (gridDensity == GridDensity.CARDS_2) 12.dp else 6.dp
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Fixed(gridDensity.columns),
+            contentPadding = PaddingValues(
+                top = 4.dp,
+                bottom = if (selectionMode) 104.dp else 16.dp
+            ),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 6.dp)
+                .onSizeChanged { gridViewportHeightPx = it.height.toFloat() }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var zoomAccum = 1f
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val pressed = event.changes.count { it.pressed }
+                            if (pressed == 0) break
+                            if (!isDragSelecting && pressed >= 2) {
+                                zoomAccum *= event.calculateZoom()
+                                val now = SystemClock.uptimeMillis()
+                                if (now > pinchCooldownUntil) {
+                                    val curDensity = latestGridDensity
+                                    if (zoomAccum > 1.22f) {
+                                        val target = when (curDensity) {
+                                            GridDensity.COMPACT_4 -> GridDensity.STANDARD_3
+                                            GridDensity.STANDARD_3 -> GridDensity.CARDS_2
+                                            GridDensity.CARDS_2 -> GridDensity.CARDS_2
+                                        }
+                                        if (target != curDensity) {
+                                            latestOnSetGridDensity(target)
+                                            onDensityBadge("${target.label} Grid")
+                                        }
+                                        pinchCooldownUntil = now + 320L
+                                        zoomAccum = 1f
+                                    } else if (zoomAccum < 0.80f) {
+                                        val target = when (curDensity) {
+                                            GridDensity.CARDS_2 -> GridDensity.STANDARD_3
+                                            GridDensity.STANDARD_3 -> GridDensity.COMPACT_4
+                                            GridDensity.COMPACT_4 -> GridDensity.COMPACT_4
+                                        }
+                                        if (target != curDensity) {
+                                            latestOnSetGridDensity(target)
+                                            onDensityBadge("${target.label} Grid")
+                                        }
+                                        pinchCooldownUntil = now + 320L
+                                        zoomAccum = 1f
+                                    }
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { startOffset ->
+                            if (latestRemoveWrongMode) return@detectDragGesturesAfterLongPress
+                            val curItems = latestItems
+                            val hitIdx = findGridItemIndexAt(
+                                visibleItems = gridState.layoutInfo.visibleItemsInfo,
+                                items = curItems,
+                                offset = startOffset,
+                                beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
+                                allowNearest = false
+                            )
+                            if (hitIdx >= 0) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val hitItem = curItems[hitIdx]
+                                val alreadySelected = selectedIds.contains(hitItem.id)
+                                preDragSelectedSnapshot = selectedIds.toSet()
+                                dragSelectAddMode = !(latestSelectionMode && alreadySelected)
+                                dragAnchorIndex = hitIdx
+                                dragLastIndex = hitIdx
+                                dragPointerY = startOffset.y
+                                isDragSelecting = true
+                                suppressClickUntilMs = SystemClock.uptimeMillis() + 300L
+                                if (!latestSelectionMode) onEnterSelection()
+                                applyDragRange(hitIdx, hitIdx)
+                            }
+                        },
+                        onDrag = { change, _ ->
+                            if (!isDragSelecting || dragAnchorIndex < 0) return@detectDragGesturesAfterLongPress
+                            change.consume()
+                            dragPointerY = change.position.y
+                            val hitIdx = findGridItemIndexAt(
+                                visibleItems = gridState.layoutInfo.visibleItemsInfo,
+                                items = latestItems,
+                                offset = change.position,
+                                beforeContentPaddingPx = gridState.layoutInfo.beforeContentPadding,
+                                allowNearest = true
+                            )
+                            if (hitIdx >= 0 && hitIdx != dragLastIndex) {
+                                dragLastIndex = hitIdx
+                                applyDragRange(dragAnchorIndex, hitIdx)
+                            }
+                        },
+                        onDragEnd = {
+                            isDragSelecting = false
+                            dragAnchorIndex = -1
+                            dragLastIndex = -1
+                            suppressClickUntilMs = SystemClock.uptimeMillis() + 180L
+                        },
+                        onDragCancel = {
+                            isDragSelecting = false
+                            dragAnchorIndex = -1
+                            dragLastIndex = -1
+                            suppressClickUntilMs = SystemClock.uptimeMillis() + 180L
+                        }
+                    )
+                }
+        ) {
+            if (showHighlightsHeader) {
+                item(
+                    key = "__highlights_strip__",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    HighlightsMemoryStrip(
+                        highlights = bestShotHighlights,
+                        animatePreview = gridState.firstVisibleItemIndex == 0 && !gridState.isScrollInProgress,
+                        onOpenBestShots = { onLaunchSlideshow(bestShotHighlights.reversed()) },
+                        onOpenAutoShortVideo = { onOpenReelStudio(bestShotHighlights) },
+                        onHide = onHideHighlights,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            items(items, key = { it.id }) { item ->
+                val isSel = selectedIds.contains(item.id)
+                Box(
+                    modifier = Modifier
+                        .aspectRatio(if (gridDensity == GridDensity.CARDS_2) 0.85f else 1f)
+                        .clip(RoundedCornerShape(cornerRadius))
+                        .then(
+                            when {
+                                isSel -> Modifier.border(2.5.dp, SapphireLight, RoundedCornerShape(cornerRadius))
+                                activeFaceRemoveKey != null -> Modifier.border(1.5.dp, Color(0xFFEF4444).copy(alpha = 0.65f), RoundedCornerShape(cornerRadius))
+                                else -> Modifier
+                            }
+                        )
+                        .clickable {
+                            if (isDragSelecting || SystemClock.uptimeMillis() < suppressClickUntilMs) return@clickable
+                            when {
+                                selectionMode -> onToggleId(item.id)
+                                activeFaceRemoveKey != null -> onRejectFaceMatch(activeFaceRemoveKey, item.id)
+                                else -> onOpenViewer(item)
+                            }
+                        }
+                ) {
+                    MediaThumbnailView(item = item, modifier = Modifier.fillMaxSize())
+                    if (selectionMode) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(5.dp)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(if (isSel) SapphireBlue else Color.Black.copy(alpha = 0.5f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSel) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    } else if (activeFaceRemoveKey != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(5.dp)
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Not this person", tint = Color.White, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (items.size >= 12 && !selectionMode && !isDragSelecting) {
+            val headerOffset = if (showHighlightsHeader) 1 else 0
+            FastDateScrubber(
+                items = items,
+                firstVisibleIndex = (gridState.firstVisibleItemIndex - headerOffset).coerceAtLeast(0),
+                isScrolling = gridState.isScrollInProgress,
+                onScrubToIndex = { targetIdx ->
+                    scope.launch {
+                        gridState.scrollToItem((targetIdx + headerOffset).coerceAtLeast(0))
+                    }
+                },
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotosSelectionActionBar(
+    selectedItems: List<MediaItem>,
+    onEdit: (MediaItem) -> Unit,
+    onMakeFaceMask: (MediaItem) -> Unit,
+    onOpen: (MediaItem) -> Unit,
+    onSlideshow: () -> Unit,
+    onShortVideo: () -> Unit,
+    onDetails: () -> Unit,
+    onShare: () -> Unit,
+    onMore: () -> Unit
+) {
+    val singleSelected = if (selectedItems.size == 1) selectedItems.first() else null
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 8.dp,
+        shadowElevation = 12.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            if (singleSelected != null) {
+                if (singleSelected.kind == MediaKind.PHOTO) {
+                    SelectionDockButton(
+                        icon = Icons.Rounded.Edit,
+                        label = "Edit",
+                        enabled = true,
+                        onClick = { onEdit(singleSelected) }
+                    )
+                    SelectionDockButton(
+                        icon = Icons.Rounded.Face,
+                        label = "Face Mask",
+                        enabled = true,
+                        tint = SapphireLight,
+                        onClick = { onMakeFaceMask(singleSelected) }
+                    )
+                } else {
+                    SelectionDockButton(
+                        icon = Icons.Rounded.PlayArrow,
+                        label = "Open",
+                        enabled = true,
+                        tint = SapphireLight,
+                        onClick = { onOpen(singleSelected) }
+                    )
+                }
+                SelectionDockButton(icon = Icons.Rounded.Info, label = "Details", enabled = true, onClick = onDetails)
+                SelectionDockButton(icon = Icons.Rounded.Share, label = "Share", enabled = true, onClick = onShare)
+                SelectionDockButton(icon = Icons.Rounded.MoreVert, label = "More", enabled = true, onClick = onMore)
+            } else {
+                SelectionDockButton(icon = Icons.Rounded.Slideshow, label = "Slideshow", enabled = selectedItems.size > 1, onClick = onSlideshow)
+                SelectionDockButton(icon = Icons.Rounded.AutoAwesome, label = "Short Video", enabled = selectedItems.size > 1, tint = SapphireLight, onClick = onShortVideo)
+                SelectionDockButton(icon = Icons.Rounded.Info, label = "Details", enabled = selectedItems.isNotEmpty(), onClick = onDetails)
+                SelectionDockButton(icon = Icons.Rounded.Share, label = "Share", enabled = selectedItems.isNotEmpty(), onClick = onShare)
+                SelectionDockButton(icon = Icons.Rounded.MoreVert, label = "More", enabled = selectedItems.isNotEmpty(), onClick = onMore)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosOptionsPopover(
+    expanded: Boolean,
+    expandedSection: PhotosPopoverSection,
+    onChangeExpandedSection: (PhotosPopoverSection) -> Unit,
+    onDismiss: () -> Unit,
+    darkMode: Boolean,
+    gridDensity: GridDensity,
+    filter: GalleryFilterState,
+    folders: List<GalleryFolder>,
+    activeFolderName: String,
+    canShowHighlights: Boolean,
+    onSelectMode: () -> Unit,
+    onToggleDarkMode: () -> Unit,
+    onUpdateFilter: ((GalleryFilterState) -> GalleryFilterState) -> Unit,
+    onSelectGridDensity: (GridDensity) -> Unit,
+    onShowHighlights: () -> Unit
+) {
+    TopRightPopoverMenu(
+        expanded = expanded,
+        onDismiss = onDismiss,
+        width = 272.dp,
+        topOffset = 50.dp
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            PopoverQuickTile(
+                icon = Icons.Rounded.SelectAll,
+                label = "Select",
+                modifier = Modifier.weight(1f),
+                onClick = onSelectMode
+            )
+            PopoverQuickTile(
+                icon = if (darkMode) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                label = if (darkMode) "Dark" else "Light",
+                active = darkMode,
+                tint = if (darkMode) SapphireLight else Color(0xFFF59E0B),
+                modifier = Modifier.weight(1f),
+                onClick = onToggleDarkMode
+            )
+            if (filter.hasNonDefaultOptions) {
+                PopoverQuickTile(
+                    icon = Icons.Rounded.RestartAlt,
+                    label = "Reset",
+                    tint = Color(0xFFF43F5E),
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onUpdateFilter {
+                            it.copy(
+                                sortOrder = SortOrder.NEWEST,
+                                orientation = OrientationFilter.ALL,
+                                folderId = "all",
+                                onlySinglePerson = false,
+                                selectedFaceProfileId = null
+                            )
+                        }
+                        onChangeExpandedSection(PhotosPopoverSection.NONE)
+                    }
+                )
+            }
+        }
+
+        PopoverSegmentBar(
+            options = GridDensity.entries,
+            selected = gridDensity,
+            labelFor = { it.label },
+            onSelect = onSelectGridDensity
+        )
+
+        PopoverSegmentBar(
+            options = OrientationFilter.entries,
+            selected = filter.orientation,
+            labelFor = { it.label },
+            onSelect = { opt -> onUpdateFilter { it.copy(orientation = opt) } }
+        )
+
+        if (canShowHighlights) {
+            PopoverActionRow(
+                icon = Icons.Rounded.AutoAwesome,
+                label = "Show Highlights",
+                valueText = "Best Shots",
+                iconTint = SapphireLight,
+                onClick = onShowHighlights
+            )
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+
+        PopoverActionRow(
+            icon = Icons.Rounded.Sort,
+            label = "Sort",
+            valueText = when (filter.sortOrder) {
+                SortOrder.NEWEST -> "Newest"
+                SortOrder.OLDEST -> "Oldest"
+                SortOrder.LARGEST -> "Largest"
+                SortOrder.NAME_AZ -> "A–Z"
+            },
+            trailingIcon = if (expandedSection == PhotosPopoverSection.SORT) {
+                Icons.Rounded.KeyboardArrowUp
+            } else {
+                Icons.Rounded.KeyboardArrowDown
+            },
+            onClick = {
+                onChangeExpandedSection(
+                    if (expandedSection == PhotosPopoverSection.SORT) PhotosPopoverSection.NONE
+                    else PhotosPopoverSection.SORT
+                )
+            }
+        )
+
+        if (expandedSection == PhotosPopoverSection.SORT) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SortOrder.entries.chunked(2).forEach { rowOpts ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        rowOpts.forEach { opt ->
+                            val isSel = filter.sortOrder == opt
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSel) SapphireBlue else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        onUpdateFilter { it.copy(sortOrder = opt) }
+                                        onChangeExpandedSection(PhotosPopoverSection.NONE)
+                                    }
+                            ) {
+                                Text(
+                                    text = when (opt) {
+                                        SortOrder.NEWEST -> "Newest"
+                                        SortOrder.OLDEST -> "Oldest"
+                                        SortOrder.LARGEST -> "Largest"
+                                        SortOrder.NAME_AZ -> "Name A–Z"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        PopoverActionRow(
+            icon = Icons.Rounded.Folder,
+            label = "Album",
+            valueText = activeFolderName,
+            trailingIcon = if (expandedSection == PhotosPopoverSection.ALBUM) {
+                Icons.Rounded.KeyboardArrowUp
+            } else {
+                Icons.Rounded.KeyboardArrowDown
+            },
+            onClick = {
+                onChangeExpandedSection(
+                    if (expandedSection == PhotosPopoverSection.ALBUM) PhotosPopoverSection.NONE
+                    else PhotosPopoverSection.ALBUM
+                )
+            }
+        )
+
+        if (expandedSection == PhotosPopoverSection.ALBUM) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 172.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+            ) {
+                item {
+                    PopoverActionRow(
+                        icon = Icons.Rounded.PhotoLibrary,
+                        label = "All Media",
+                        valueText = if (filter.folderId == "all") "Active" else null,
+                        iconTint = if (filter.folderId == "all") SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                        onClick = {
+                            onUpdateFilter { it.copy(folderId = "all") }
+                            onDismiss()
+                        }
+                    )
+                }
+                items(folders, key = { it.id }) { folder ->
+                    val active = filter.folderId == folder.id
+                    PopoverActionRow(
+                        icon = Icons.Rounded.Folder,
+                        label = folder.name,
+                        valueText = if (active) "Active" else null,
+                        iconTint = if (active) SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                        onClick = {
+                            onUpdateFilter { it.copy(folderId = folder.id) }
+                            onDismiss()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PhotosSelectionMoreSheet(
+    selectedItems: List<MediaItem>,
+    onDismiss: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenMove: () -> Unit,
+    onMoveToVault: () -> Unit,
+    onSetAsWallpaper: (MediaItem) -> Unit,
+    onSaveZip: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val singleItem = if (selectedItems.size == 1) selectedItems.first() else null
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            SectionGroupCard {
+                SheetMenuRow(
+                    icon = Icons.Rounded.Favorite,
+                    label = if (singleItem != null) {
+                        if (singleItem.isFavorite) "Remove from Favorites" else "Add to Favorites"
+                    } else {
+                        "Toggle Favorite (${selectedItems.size})"
+                    },
+                    iconTint = Color(0xFFF43F5E),
+                    onClick = onToggleFavorite
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                SheetMenuRow(icon = Icons.Rounded.DriveFileMove, label = "Move to Folder", onClick = onOpenMove)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                SheetMenuRow(icon = Icons.Rounded.Lock, label = "Move to Private Vault", iconTint = SapphireLight, onClick = onMoveToVault)
+                if (singleItem != null && singleItem.kind == MediaKind.PHOTO) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    SheetMenuRow(icon = Icons.Rounded.Wallpaper, label = "Set as Wallpaper", onClick = { onSetAsWallpaper(singleItem) })
+                } else if (singleItem == null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    SheetMenuRow(icon = Icons.Rounded.Archive, label = "Export ${selectedItems.size} Files as ZIP", onClick = onSaveZip)
+                }
+            }
+            SectionGroupCard {
+                SheetMenuRow(
+                    icon = Icons.Rounded.Delete,
+                    label = if (singleItem != null) "Delete Photo" else "Delete Selected (${selectedItems.size})",
+                    iconTint = MaterialTheme.colorScheme.error,
+                    labelColor = MaterialTheme.colorScheme.error,
+                    onClick = onDelete
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PhotosMoveToFolderSheet(
+    selectedCount: Int,
+    folders: List<GalleryFolder>,
+    onDismiss: () -> Unit,
+    onMoveToFolder: (String) -> Unit
+) {
+    val customFolders = folders.filter { !it.isDeviceBucket }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp)
+        ) {
+            Text("Move $selectedCount item(s) to Folder", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(10.dp))
+            SectionGroupCard {
+                SheetMenuRow(
+                    icon = Icons.Rounded.PhotoLibrary,
+                    label = "Main Library (Unassign Custom Folder)",
+                    showChevron = false,
+                    onClick = { onMoveToFolder("all") }
+                )
+                customFolders.forEach { folder ->
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+                    SheetMenuRow(
+                        icon = Icons.Rounded.Folder,
+                        label = folder.name,
+                        showChevron = false,
+                        onClick = { onMoveToFolder(folder.id) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotosDialogs(
+    peekMediaItem: MediaItem?,
+    onDismissPeek: () -> Unit,
+    namingBubble: AutoFaceBubble?,
+    bubbleNameDraft: String,
+    onNameDraftChange: (String) -> Unit,
+    onSaveBubbleName: (AutoFaceBubble) -> Unit,
+    onDismissNaming: () -> Unit
+) {
+    peekMediaItem?.let { peek ->
+        AlertDialog(
+            onDismissRequest = onDismissPeek,
+            title = {
+                Text(text = peek.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
             },
             text = {
                 MediaThumbnailView(
@@ -2102,19 +2229,19 @@ fun PhotosScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { peekMediaItem = null }) { Text("Close") }
+                TextButton(onClick = onDismissPeek) { Text("Close") }
             }
         )
     }
 
     namingBubble?.let { target ->
         AlertDialog(
-            onDismissRequest = { namingBubble = null },
+            onDismissRequest = onDismissNaming,
             title = { Text("Name This Person") },
             text = {
                 OutlinedTextField(
                     value = bubbleNameDraft,
-                    onValueChange = { bubbleNameDraft = it },
+                    onValueChange = onNameDraftChange,
                     label = { Text("Person Name") },
                     placeholder = { Text(target.label) },
                     singleLine = true,
@@ -2123,16 +2250,12 @@ fun PhotosScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val finalName = bubbleNameDraft.trim().ifEmpty { target.label }
-                        onPromoteClusterToProfile(target.clusterId, finalName)
-                        namingBubble = null
-                    },
+                    onClick = { onSaveBubbleName(target) },
                     colors = ButtonDefaults.buttonColors(containerColor = SapphireBlue)
                 ) { Text("Save") }
             },
             dismissButton = {
-                TextButton(onClick = { namingBubble = null }) { Text("Cancel") }
+                TextButton(onClick = onDismissNaming) { Text("Cancel") }
             }
         )
     }

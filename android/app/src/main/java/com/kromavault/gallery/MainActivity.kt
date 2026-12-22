@@ -60,6 +60,7 @@ import com.kromavault.gallery.ui.screens.FoldersScreen
 import com.kromavault.gallery.ui.screens.MediaViewerScreen
 import com.kromavault.gallery.ui.screens.PhotoEditorScreen
 import com.kromavault.gallery.ui.screens.PhotosScreen
+import com.kromavault.gallery.ui.screens.PhotosScreenActions
 import com.kromavault.gallery.ui.screens.ReelStudioScreen
 import com.kromavault.gallery.ui.screens.SlideshowScreen
 import com.kromavault.gallery.ui.screens.VaultScreen
@@ -249,71 +250,75 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             unscannedFacePhotoCount = unscannedFacePhotoCount,
                             faceIdentifyCandidates = faceIdentifyCandidates,
                             clusterMergeSuggestions = clusterMergeSuggestions,
-                            onRequestPermissions = {
-                                permissionLauncher.launch(DeviceMediaScanner.requiredVisualPermissions())
-                            },
-                            onOpenAppSettings = {
-                                val intent = Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.fromParts("package", context.packageName, null)
-                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                context.startActivity(intent)
-                            },
-                            onUpdateFilter = { vm.updateFilter(it) },
                             isActivePage = pagerState.currentPage == MainTab.PHOTOS.ordinal,
-                            onExitFolder = {
-                                val returnToFolders = openedFolderFromFoldersTab
-                                openedFolderFromFoldersTab = false
-                                vm.updateFilter { it.copy(folderId = "all") }
-                                if (returnToFolders) {
-                                    scope.launch { pagerState.animateScrollToPage(MainTab.FOLDERS.ordinal) }
-                                }
-                            },
-                            onCycleGridDensity = { vm.cycleGridDensity() },
-                            onSetGridDensity = { vm.setGridDensity(it) },
-                            onToggleDarkMode = { vm.toggleDarkMode() },
-                            onScanGalleryFaces = { scanAll -> vm.scanGalleryFaces(silent = !scanAll, scanAll = scanAll) },
-                            onPromoteClusterToProfile = { cid, name ->
-                                vm.promoteClusterToProfile(cid, name)
-                            },
-                            onConfirmFaceMatch = { tid, mid -> vm.confirmFaceMatch(tid, mid) },
-                            onRejectFaceMatch = { tid, mid -> vm.rejectFaceMatch(tid, mid) },
-                            onMergeFaceClusters = { src, dst -> vm.mergeFaceClusters(src, dst) },
-                            onRejectClusterMerge = { src, dst -> vm.rejectClusterMerge(src, dst) },
-                            onOpenPersonEveryAngle = { pid ->
-                                pendingTargetProfileId = pid
-                                scope.launch { pagerState.animateScrollToPage(MainTab.FACES.ordinal) }
-                            },
-                            onOpenViewer = { item ->
-                                viewerItems = visibleGalleryMedia
-                                viewerInitialId = item.id
-                            },
-                            onEditItem = { item -> editorItem = item },
-                            onMakeFaceMask = { item ->
-                                pendingMaskPhoto = item
-                                scope.launch { pagerState.animateScrollToPage(MainTab.FACES.ordinal) }
-                            },
-                            onLaunchSlideshow = { list -> slideshowItems = list },
-                            onOpenReelStudio = openReelStudio,
-                            onToggleFavorite = { ids -> vm.toggleFavorite(ids) },
-                            onMoveToFolder = { ids, fid -> vm.moveItemsToFolder(ids, fid) },
-                            onVaultItems = { ids -> vm.setVaulted(ids, true) },
-                            onShareItems = { items -> MediaExportHelper.shareMediaItems(context, items) },
-                            onSetAsWallpaper = { item -> MediaExportHelper.openSetAsWallpaper(context, item) },
-                            onSaveZip = { items ->
-                                scope.launch {
-                                    val ok = withContext(Dispatchers.IO) {
-                                        MediaExportHelper.exportMediaZipToDownloads(context, items)
-                                    }
-                                    if (!ok) vm.showToast("Could not create ZIP")
-                                }
-                            },
-                            onDeleteItems = { items ->
-                                vm.deleteMediaItems(items) { sender ->
-                                    deleteSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                                }
-                            },
-                            onNotify = { vm.showToast(it) }
+                            actions = remember(context, visibleGalleryMedia) {
+                                PhotosScreenActions(
+                                    onRequestPermissions = {
+                                        permissionLauncher.launch(DeviceMediaScanner.requiredVisualPermissions())
+                                    },
+                                    onOpenAppSettings = {
+                                        val intent = Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.fromParts("package", context.packageName, null)
+                                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                        context.startActivity(intent)
+                                    },
+                                    onUpdateFilter = { vm.updateFilter(it) },
+                                    onExitFolder = {
+                                        val returnToFolders = openedFolderFromFoldersTab
+                                        openedFolderFromFoldersTab = false
+                                        vm.updateFilter { it.copy(folderId = "all") }
+                                        if (returnToFolders) {
+                                            scope.launch { pagerState.animateScrollToPage(MainTab.FOLDERS.ordinal) }
+                                        }
+                                    },
+                                    onCycleGridDensity = { vm.cycleGridDensity() },
+                                    onSetGridDensity = { vm.setGridDensity(it) },
+                                    onToggleDarkMode = { vm.toggleDarkMode() },
+                                    onScanGalleryFaces = { scanAll -> vm.scanGalleryFaces(silent = !scanAll, scanAll = scanAll) },
+                                    onPromoteClusterToProfile = { cid, name ->
+                                        vm.promoteClusterToProfile(cid, name)
+                                    },
+                                    onConfirmFaceMatch = { tid, mid -> vm.confirmFaceMatch(tid, mid) },
+                                    onRejectFaceMatch = { tid, mid -> vm.rejectFaceMatch(tid, mid) },
+                                    onMergeFaceClusters = { src, dst -> vm.mergeFaceClusters(src, dst) },
+                                    onRejectClusterMerge = { src, dst -> vm.rejectClusterMerge(src, dst) },
+                                    onOpenPersonEveryAngle = { pid ->
+                                        pendingTargetProfileId = pid
+                                        scope.launch { pagerState.animateScrollToPage(MainTab.FACES.ordinal) }
+                                    },
+                                    onOpenViewer = { item ->
+                                        viewerItems = visibleGalleryMedia
+                                        viewerInitialId = item.id
+                                    },
+                                    onEditItem = { item -> editorItem = item },
+                                    onMakeFaceMask = { item ->
+                                        pendingMaskPhoto = item
+                                        scope.launch { pagerState.animateScrollToPage(MainTab.FACES.ordinal) }
+                                    },
+                                    onLaunchSlideshow = { list -> slideshowItems = list },
+                                    onOpenReelStudio = openReelStudio,
+                                    onToggleFavorite = { ids -> vm.toggleFavorite(ids) },
+                                    onMoveToFolder = { ids, fid -> vm.moveItemsToFolder(ids, fid) },
+                                    onVaultItems = { ids -> vm.setVaulted(ids, true) },
+                                    onShareItems = { items -> MediaExportHelper.shareMediaItems(context, items) },
+                                    onSetAsWallpaper = { item -> MediaExportHelper.openSetAsWallpaper(context, item) },
+                                    onSaveZip = { items ->
+                                        scope.launch {
+                                            val ok = withContext(Dispatchers.IO) {
+                                                MediaExportHelper.exportMediaZipToDownloads(context, items)
+                                            }
+                                            if (!ok) vm.showToast("Could not create ZIP")
+                                        }
+                                    },
+                                    onDeleteItems = { items ->
+                                        vm.deleteMediaItems(items) { sender ->
+                                            deleteSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                        }
+                                    },
+                                    onNotify = { vm.showToast(it) }
+                                )
+                            }
                         )
 
                         MainTab.FOLDERS -> FoldersScreen(
