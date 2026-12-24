@@ -59,6 +59,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
@@ -90,6 +91,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.AlertDialog
@@ -143,6 +145,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.kromavault.gallery.data.AutoFaceBubble
+import com.kromavault.gallery.data.CutoutEngineMode
+import com.kromavault.gallery.data.CutoutModelSettings
+import com.kromavault.gallery.data.RecognitionEngineMode
+import com.kromavault.gallery.data.RecognitionModelSettings
 import com.kromavault.gallery.data.FaceClusterMergeSuggestion
 import com.kromavault.gallery.data.FaceIdentifyCandidate
 import com.kromavault.gallery.data.GalleryFilterState
@@ -180,7 +186,9 @@ import kotlin.math.roundToInt
 private enum class PhotosPopoverSection {
     NONE,
     SORT,
-    ALBUM
+    ALBUM,
+    CUTOUT_MODEL,
+    RECOGNITION_MODEL
 }
 
 data class PhotosScreenActions(
@@ -210,6 +218,12 @@ data class PhotosScreenActions(
     val onSetAsWallpaper: (MediaItem) -> Unit,
     val onSaveZip: (List<MediaItem>) -> Unit,
     val onDeleteItems: (List<MediaItem>) -> Unit,
+    val onSetCutoutEngineMode: (CutoutEngineMode) -> Unit,
+    val onUploadCutoutModel: () -> Unit,
+    val onRemoveCutoutModel: () -> Unit,
+    val onSetRecognitionEngineMode: (RecognitionEngineMode) -> Unit,
+    val onUploadRecognitionModel: () -> Unit,
+    val onRemoveRecognitionModel: () -> Unit,
     val onNotify: (String) -> Unit
 )
 
@@ -230,6 +244,8 @@ fun PhotosScreen(
     unscannedFacePhotoCount: Int,
     faceIdentifyCandidates: List<FaceIdentifyCandidate>,
     clusterMergeSuggestions: List<FaceClusterMergeSuggestion>,
+    cutoutModelSettings: CutoutModelSettings = CutoutModelSettings(),
+    recognitionModelSettings: RecognitionModelSettings = RecognitionModelSettings(),
     isActivePage: Boolean = true,
     actions: PhotosScreenActions
 ) {
@@ -605,7 +621,23 @@ fun PhotosScreen(
                 showHighlightsStrip = true
                 showOptionsPopover = false
                 expandedSection = PhotosPopoverSection.NONE
-            }
+            },
+            cutoutModelSettings = cutoutModelSettings,
+            onSetCutoutEngineMode = actions.onSetCutoutEngineMode,
+            onUploadCutoutModel = {
+                showOptionsPopover = false
+                expandedSection = PhotosPopoverSection.NONE
+                actions.onUploadCutoutModel()
+            },
+            onRemoveCutoutModel = actions.onRemoveCutoutModel,
+            recognitionModelSettings = recognitionModelSettings,
+            onSetRecognitionEngineMode = actions.onSetRecognitionEngineMode,
+            onUploadRecognitionModel = {
+                showOptionsPopover = false
+                expandedSection = PhotosPopoverSection.NONE
+                actions.onUploadRecognitionModel()
+            },
+            onRemoveRecognitionModel = actions.onRemoveRecognitionModel
         )
     }
 
@@ -1903,7 +1935,15 @@ private fun PhotosOptionsPopover(
     onToggleDarkMode: () -> Unit,
     onUpdateFilter: ((GalleryFilterState) -> GalleryFilterState) -> Unit,
     onSelectGridDensity: (GridDensity) -> Unit,
-    onShowHighlights: () -> Unit
+    onShowHighlights: () -> Unit,
+    cutoutModelSettings: CutoutModelSettings,
+    onSetCutoutEngineMode: (CutoutEngineMode) -> Unit,
+    onUploadCutoutModel: () -> Unit,
+    onRemoveCutoutModel: () -> Unit,
+    recognitionModelSettings: RecognitionModelSettings,
+    onSetRecognitionEngineMode: (RecognitionEngineMode) -> Unit,
+    onUploadRecognitionModel: () -> Unit,
+    onRemoveRecognitionModel: () -> Unit
 ) {
     TopRightPopoverMenu(
         expanded = expanded,
@@ -2089,6 +2129,235 @@ private fun PhotosOptionsPopover(
                             onDismiss()
                         }
                     )
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
+
+        val activeCutoutLabel = if (
+            cutoutModelSettings.mode == CutoutEngineMode.SELFIE_MULTICLASS && cutoutModelSettings.hasCustomModel
+        ) {
+            "AI Hair+Face"
+        } else {
+            "Contour"
+        }
+
+        PopoverActionRow(
+            icon = Icons.Rounded.AutoFixHigh,
+            label = "Face Cutout",
+            valueText = activeCutoutLabel,
+            iconTint = if (activeCutoutLabel == "AI Hair+Face") SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+            trailingIcon = if (expandedSection == PhotosPopoverSection.CUTOUT_MODEL) {
+                Icons.Rounded.KeyboardArrowUp
+            } else {
+                Icons.Rounded.KeyboardArrowDown
+            },
+            onClick = {
+                onChangeExpandedSection(
+                    if (expandedSection == PhotosPopoverSection.CUTOUT_MODEL) PhotosPopoverSection.NONE
+                    else PhotosPopoverSection.CUTOUT_MODEL
+                )
+            }
+        )
+
+        if (expandedSection == PhotosPopoverSection.CUTOUT_MODEL) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PopoverSegmentBar(
+                    options = CutoutEngineMode.entries,
+                    selected = cutoutModelSettings.mode,
+                    labelFor = { it.label },
+                    onSelect = onSetCutoutEngineMode
+                )
+
+                Text(
+                    text = if (cutoutModelSettings.hasCustomModel) {
+                        "Loaded: ${cutoutModelSettings.customModelName ?: "selfie_cutout_model.tflite"}"
+                    } else {
+                        "Upload selfie_multiclass_256x256.tflite for automatic hair & face AI cutout."
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SapphireBlue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onUploadCutoutModel)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.UploadFile,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (cutoutModelSettings.hasCustomModel) "Replace Model" else "Upload .tflite",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (cutoutModelSettings.hasCustomModel) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x2AF43F5E),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onRemoveCutoutModel)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = "Remove AI model",
+                                    tint = Color(0xFFF43F5E),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val activeRecLabel = if (
+            recognitionModelSettings.mode == RecognitionEngineMode.CUSTOM_ARCFACE &&
+            recognitionModelSettings.hasCustomModel
+        ) {
+            "Custom AI"
+        } else {
+            "FaceNet-512"
+        }
+
+        PopoverActionRow(
+            icon = Icons.Rounded.Face,
+            label = "Face Search AI",
+            valueText = activeRecLabel,
+            iconTint = if (activeRecLabel == "Custom AI") SapphireLight else MaterialTheme.colorScheme.onSurfaceVariant,
+            trailingIcon = if (expandedSection == PhotosPopoverSection.RECOGNITION_MODEL) {
+                Icons.Rounded.KeyboardArrowUp
+            } else {
+                Icons.Rounded.KeyboardArrowDown
+            },
+            onClick = {
+                onChangeExpandedSection(
+                    if (expandedSection == PhotosPopoverSection.RECOGNITION_MODEL) PhotosPopoverSection.NONE
+                    else PhotosPopoverSection.RECOGNITION_MODEL
+                )
+            }
+        )
+
+        if (expandedSection == PhotosPopoverSection.RECOGNITION_MODEL) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.58f))
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PopoverSegmentBar(
+                    options = RecognitionEngineMode.entries,
+                    selected = recognitionModelSettings.mode,
+                    labelFor = { it.label },
+                    onSelect = onSetRecognitionEngineMode
+                )
+
+                Text(
+                    text = if (recognitionModelSettings.hasCustomModel) {
+                        "Loaded: ${recognitionModelSettings.customModelName ?: "custom_model"} (${recognitionModelSettings.customModelDim}-D). Switching re-scans faces."
+                    } else {
+                        "Upload ArcFace / MobileFaceNet (.tflite or .onnx) for faster face matching."
+                    },
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = SapphireBlue,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(onClick = onUploadRecognitionModel)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.UploadFile,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = if (recognitionModelSettings.hasCustomModel) "Replace Model" else "Upload Model",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    if (recognitionModelSettings.hasCustomModel) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color(0x2AF43F5E),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onRemoveRecognitionModel)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = "Remove recognition model",
+                                    tint = Color(0xFFF43F5E),
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

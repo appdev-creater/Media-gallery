@@ -46,6 +46,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.kromavault.gallery.data.CutoutModelSettings
 import com.kromavault.gallery.data.DetectedFaceData
 import com.kromavault.gallery.data.DeviceMediaScanner
 import com.kromavault.gallery.data.MainTab
@@ -53,6 +54,7 @@ import com.kromavault.gallery.data.MediaExportHelper
 import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.MediaKind
 import com.kromavault.gallery.data.MediaTypeTab
+import com.kromavault.gallery.data.RecognitionModelSettings
 import com.kromavault.gallery.ui.KromaViewModel
 import com.kromavault.gallery.ui.screens.FaceCutoutScreen
 import com.kromavault.gallery.ui.screens.FacesScreen
@@ -144,6 +146,22 @@ fun KromaAppRoot(vm: KromaViewModel) {
         if (res.resultCode == Activity.RESULT_OK) {
             vm.showToast("Deleted from device")
             vm.refreshPermissionsAndMedia()
+        }
+    }
+
+    val cutoutModelLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.importCutoutModel(uri)
+        }
+    }
+
+    val recognitionModelLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.importRecognitionModel(uri)
         }
     }
 
@@ -250,6 +268,17 @@ fun KromaAppRoot(vm: KromaViewModel) {
                             unscannedFacePhotoCount = unscannedFacePhotoCount,
                             faceIdentifyCandidates = faceIdentifyCandidates,
                             clusterMergeSuggestions = clusterMergeSuggestions,
+                            cutoutModelSettings = CutoutModelSettings(
+                                mode = store.cutoutEngineMode,
+                                customModelPath = store.customCutoutModelPath,
+                                customModelName = store.customCutoutModelName
+                            ),
+                            recognitionModelSettings = RecognitionModelSettings(
+                                mode = store.recognitionEngineMode,
+                                customModelPath = store.customRecModelPath,
+                                customModelName = store.customRecModelName,
+                                customModelDim = store.customRecModelDim
+                            ),
                             isActivePage = pagerState.currentPage == MainTab.PHOTOS.ordinal,
                             actions = remember(context, visibleGalleryMedia) {
                                 PhotosScreenActions(
@@ -316,6 +345,12 @@ fun KromaAppRoot(vm: KromaViewModel) {
                                             deleteSenderLauncher.launch(IntentSenderRequest.Builder(sender).build())
                                         }
                                     },
+                                    onSetCutoutEngineMode = { mode -> vm.setCutoutEngineMode(mode) },
+                                    onUploadCutoutModel = { cutoutModelLauncher.launch(arrayOf("*/*")) },
+                                    onRemoveCutoutModel = { vm.removeCutoutModel() },
+                                    onSetRecognitionEngineMode = { mode -> vm.setRecognitionEngineMode(mode) },
+                                    onUploadRecognitionModel = { recognitionModelLauncher.launch(arrayOf("*/*")) },
+                                    onRemoveRecognitionModel = { vm.removeRecognitionModel() },
                                     onNotify = { vm.showToast(it) }
                                 )
                             }
@@ -481,6 +516,8 @@ fun KromaAppRoot(vm: KromaViewModel) {
                     existingAngles = store.faceAngles,
                     initialProfileId = state.targetProfileId,
                     initialAngleCategory = state.targetAngle,
+                    cutoutEngineMode = store.cutoutEngineMode,
+                    customCutoutModelPath = store.customCutoutModelPath,
                     onClose = { cutoutState = null },
                     onCreateProfileQuick = { name -> vm.createFaceProfile(name, "") },
                     onSaveCutoutToProfile = { profileId, mediaId, angle, bmp, hardness, yawDeg, pitchDeg, rollDeg, signature, replaceId ->

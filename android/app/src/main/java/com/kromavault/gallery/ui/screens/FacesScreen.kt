@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Face
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreVert
@@ -49,6 +50,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -101,7 +104,9 @@ import com.kromavault.gallery.ui.components.SectionGroupCard
 import com.kromavault.gallery.ui.components.TopRightPopoverMenu
 import com.kromavault.gallery.ui.theme.SapphireBlue
 import com.kromavault.gallery.ui.theme.SapphireLight
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -141,6 +146,8 @@ fun FacesScreen(
     var showNewProfileDialog by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var showMenuPopover by remember { mutableStateOf(false) }
+    var showExportMenu by remember { mutableStateOf(false) }
+    var isExportingMasks by remember { mutableStateOf(false) }
 
     var newName by remember { mutableStateOf("") }
     var newNotes by remember { mutableStateOf("") }
@@ -243,18 +250,90 @@ fun FacesScreen(
                     }) {
                         Icon(Icons.Rounded.Edit, contentDescription = "Rename")
                     }
-                    IconButton(
-                        onClick = {
-                            MediaExportHelper.exportFaceAnglesZip(
-                                context,
-                                listOf(selectedProfile),
-                                profileAngles,
-                                "${MediaExportHelper.sanitizeFileName(selectedProfile.name)}_masks.zip"
+                    Box {
+                        IconButton(
+                            onClick = { showExportMenu = true },
+                            enabled = profileAngles.isNotEmpty() && !isExportingMasks
+                        ) {
+                            if (isExportingMasks) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(Icons.Rounded.Archive, contentDescription = "Export masks")
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showExportMenu,
+                            onDismissRequest = { showExportMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Export as ZIP") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Archive, contentDescription = null)
+                                },
+                                onClick = {
+                                    showExportMenu = false
+                                    if (isExportingMasks) return@DropdownMenuItem
+                                    val zipName = "${MediaExportHelper.sanitizeFileName(selectedProfile.name)}_masks.zip"
+                                    val targetProfile = selectedProfile
+                                    val targetAngles = profileAngles.toList()
+                                    isExportingMasks = true
+                                    scope.launch {
+                                        try {
+                                            val ok = withContext(Dispatchers.IO) {
+                                                MediaExportHelper.exportFaceAnglesZip(
+                                                    context = context,
+                                                    profiles = listOf(targetProfile),
+                                                    angles = targetAngles,
+                                                    zipName = zipName,
+                                                    showToast = false
+                                                )
+                                            }
+                                            onNotify(
+                                                if (ok) "Saved to Downloads/SmritiNilay/$zipName"
+                                                else "Could not export — allow storage permission and retry"
+                                            )
+                                        } finally {
+                                            isExportingMasks = false
+                                        }
+                                    }
+                                }
                             )
-                        },
-                        enabled = profileAngles.isNotEmpty()
-                    ) {
-                        Icon(Icons.Rounded.Archive, contentDescription = "Export ZIP")
+                            DropdownMenuItem(
+                                text = { Text("Save to Folder") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Folder, contentDescription = null)
+                                },
+                                onClick = {
+                                    showExportMenu = false
+                                    if (isExportingMasks) return@DropdownMenuItem
+                                    val folderName = "${MediaExportHelper.sanitizeFileName(selectedProfile.name)}_masks"
+                                    val targetProfile = selectedProfile
+                                    val targetAngles = profileAngles.toList()
+                                    isExportingMasks = true
+                                    scope.launch {
+                                        try {
+                                            val savedCount = withContext(Dispatchers.IO) {
+                                                MediaExportHelper.exportFaceAnglesToFolder(
+                                                    context = context,
+                                                    profile = targetProfile,
+                                                    angles = targetAngles,
+                                                    folderName = folderName
+                                                )
+                                            }
+                                            onNotify(
+                                                if (savedCount > 0) "Saved $savedCount PNG(s) to Downloads/SmritiNilay/$folderName/"
+                                                else "Could not export — allow storage permission and retry"
+                                            )
+                                        } finally {
+                                            isExportingMasks = false
+                                        }
+                                    }
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -733,15 +812,33 @@ fun FacesScreen(
             PopoverActionRow(
                 icon = Icons.Rounded.Archive,
                 label = "Backup Cutouts (.zip)",
-                enabled = angles.isNotEmpty(),
+                enabled = angles.isNotEmpty() && !isExportingMasks,
                 onClick = {
                     showMenuPopover = false
-                    MediaExportHelper.exportFaceAnglesZip(
-                        context,
-                        profiles,
-                        angles,
-                        "SmritiNilay_Faces_${System.currentTimeMillis()}.zip"
-                    )
+                    if (isExportingMasks) return@PopoverActionRow
+                    val zipName = "SmritiNilay_Faces_${System.currentTimeMillis()}.zip"
+                    val allProfiles = profiles.toList()
+                    val allAngles = angles.toList()
+                    isExportingMasks = true
+                    scope.launch {
+                        try {
+                            val ok = withContext(Dispatchers.IO) {
+                                MediaExportHelper.exportFaceAnglesZip(
+                                    context = context,
+                                    profiles = allProfiles,
+                                    angles = allAngles,
+                                    zipName = zipName,
+                                    showToast = false
+                                )
+                            }
+                            onNotify(
+                                if (ok) "Saved to Downloads/SmritiNilay/$zipName"
+                                else "Could not export — allow storage permission and retry"
+                            )
+                        } finally {
+                            isExportingMasks = false
+                        }
+                    }
                 }
             )
         }

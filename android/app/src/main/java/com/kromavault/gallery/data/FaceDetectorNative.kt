@@ -136,7 +136,11 @@ object FaceDetectorNative {
             }
 
             val sig = runCatching {
-                FaceNetEmbedder.getFaceEmbedding(context, bitmap, face)
+                if (CustomFaceEmbedder.isCustomActive()) {
+                    CustomFaceEmbedder.getEmbedding(bitmap, face, context = context)
+                } else {
+                    FaceNetEmbedder.getFaceEmbedding(context, bitmap, face)
+                }
             }.getOrDefault(emptyList())
 
             DetectedFaceData(
@@ -159,9 +163,9 @@ object FaceDetectorNative {
         includeHeadAndHair: Boolean
     ): Pair<Bitmap, NormalizedRect> {
         val box = face.boundingBox
-        val padX = if (includeHeadAndHair) (box.width * 0.28f).roundToInt() else (box.width * 0.16f).roundToInt()
-        val padTop = if (includeHeadAndHair) (box.height * 0.42f).roundToInt() else (box.height * 0.16f).roundToInt()
-        val padBot = if (includeHeadAndHair) (box.height * 0.18f).roundToInt() else (box.height * 0.14f).roundToInt()
+        val padX = if (includeHeadAndHair) (box.width * 0.38f).roundToInt() else (box.width * 0.16f).roundToInt()
+        val padTop = if (includeHeadAndHair) (box.height * 0.50f).roundToInt() else (box.height * 0.16f).roundToInt()
+        val padBot = if (includeHeadAndHair) (box.height * 0.22f).roundToInt() else (box.height * 0.14f).roundToInt()
 
         val nx1 = max(0, box.x - padX)
         val ny1 = max(0, box.y - padTop)
@@ -183,10 +187,36 @@ object FaceDetectorNative {
         face: DetectedFaceData,
         includeHeadAndHair: Boolean,
         featherPercent: Int,
-        strokes: List<BrushStroke>
+        strokes: List<BrushStroke> = emptyList(),
+        cutoutEngineMode: CutoutEngineMode = CutoutEngineMode.CONTOUR,
+        customCutoutModelPath: String? = null,
+        context: Context? = null
     ): Bitmap {
         val w = croppedSource.width.coerceAtLeast(1)
         val h = croppedSource.height.coerceAtLeast(1)
+
+        if (cutoutEngineMode == CutoutEngineMode.SELFIE_MULTICLASS && !customCutoutModelPath.isNullOrBlank()) {
+            val aiMask = SelfieCutoutSegmenter.buildAlphaMask(
+                modelPath = customCutoutModelPath,
+                croppedSource = croppedSource,
+                cropNormRect = cropNormRect,
+                face = face,
+                includeHeadAndHair = includeHeadAndHair,
+                hardnessPercent = featherPercent,
+                context = context
+            )
+            if (aiMask != null) {
+                val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                val outCanvas = Canvas(out)
+                outCanvas.drawBitmap(croppedSource, 0f, 0f, null)
+                val xferPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
+                }
+                outCanvas.drawBitmap(aiMask, 0f, 0f, xferPaint)
+                aiMask.recycle()
+                return out
+            }
+        }
 
         val maskBmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val maskCanvas = Canvas(maskBmp)
@@ -381,7 +411,8 @@ object FaceDetectorNative {
         }
     }
 
-    const val SIGNATURE_DIM = FaceNetEmbedder.EMBEDDING_DIM
+    val SIGNATURE_DIM: Int
+        get() = CustomFaceEmbedder.activeEmbeddingDim()
     const val CLUSTER_SIM_THRESHOLD = 0.68f
     const val MATCH_SIM_THRESHOLD = 0.65f
     const val CENTROID_FLOOR_THRESHOLD = 0.56f

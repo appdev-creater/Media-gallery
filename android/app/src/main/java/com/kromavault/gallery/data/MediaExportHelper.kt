@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Looper
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.core.content.FileProvider
@@ -99,41 +100,70 @@ object MediaExportHelper {
         }
     }
 
-    fun saveBytesToDownloads(
+    private fun writeBytesToDownloads(
         context: Context,
         bytes: ByteArray,
         fileName: String,
-        mimeType: String
+        mimeType: String,
+        subfolder: String? = null
     ): Boolean {
         val safeName = sanitizeFileName(fileName)
+        val safeSubfolder = subfolder?.let { sanitizeFileName(it) }?.takeIf { it.isNotBlank() }
+        val relativeDir = if (safeSubfolder != null) {
+            "${Environment.DIRECTORY_DOWNLOADS}/SmritiNilay/$safeSubfolder"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/SmritiNilay"
+        }
         return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
                     put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/SmritiNilay")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
                 val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: return false
-                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: return false
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 context.contentResolver.update(uri, values, null, null)
             } else {
                 @Suppress("DEPRECATION")
-                val dir = File(
+                val baseDir = File(
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                     "SmritiNilay"
                 )
-                if (!dir.exists()) dir.mkdirs()
+                val dir = if (safeSubfolder != null) File(baseDir, safeSubfolder) else baseDir
+                if (!dir.exists() && !dir.mkdirs()) return false
                 FileOutputStream(File(dir, safeName)).use { it.write(bytes) }
             }
-            Toast.makeText(context, "Saved to Downloads/SmritiNilay/$safeName", Toast.LENGTH_SHORT).show()
             true
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun saveBytesToDownloads(
+        context: Context,
+        bytes: ByteArray,
+        fileName: String,
+        mimeType: String,
+        subfolder: String? = null,
+        showToast: Boolean = true
+    ): Boolean {
+        val safeName = sanitizeFileName(fileName)
+        val safeSubfolder = subfolder?.let { sanitizeFileName(it) }?.takeIf { it.isNotBlank() }
+        val ok = writeBytesToDownloads(context, bytes, safeName, mimeType, safeSubfolder)
+        if (ok && showToast && Looper.myLooper() == Looper.getMainLooper()) {
+            val pathLabel = if (safeSubfolder != null) {
+                "Downloads/SmritiNilay/$safeSubfolder/$safeName"
+            } else {
+                "Downloads/SmritiNilay/$safeName"
+            }
+            Toast.makeText(context, "Saved to $pathLabel", Toast.LENGTH_SHORT).show()
+        }
+        return ok
     }
 
     fun saveMediaItemsToDownloads(context: Context, items: List<MediaItem>): Int {
@@ -195,32 +225,71 @@ object MediaExportHelper {
         context: Context,
         profiles: List<FaceProfile>,
         angles: List<FaceAngleRecord>,
-        zipName: String
+        zipName: String,
+        showToast: Boolean = true
     ): Boolean {
         if (angles.isEmpty()) return false
         val profileMap = profiles.associateBy { it.id }
         return try {
+            var written = 0
             val bos = ByteArrayOutputStream()
             ZipOutputStream(bos).use { zos ->
                 val used = HashSet<String>()
                 angles.forEachIndexed { idx, rec ->
                     val file = File(rec.cutoutFilePath)
                     if (!file.exists()) return@forEachIndexed
+                    val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@forEachIndexed
                     val profName = sanitizeFileName(profileMap[rec.profileId]?.name ?: "Person")
                     val angleSlug = sanitizeFileName(rec.angleCategory.replace(" ", "_"))
                     var entry = "$profName/${angleSlug}_${idx + 1}.png"
                     if (!used.add(entry)) {
                         entry = "$profName/${angleSlug}_${rec.id}.png"
+                        used.add(entry)
                     }
                     zos.putNextEntry(ZipEntry(entry))
-                    zos.write(file.readBytes())
+                    zos.write(bytes)
                     zos.closeEntry()
+                    written++
                 }
             }
-            saveBytesToDownloads(context, bos.toByteArray(), zipName, "application/zip")
+            if (written == 0) return false
+            saveBytesToDownloads(
+                context = context,
+                bytes = bos.toByteArray(),
+                fileName = zipName,
+                mimeType = "application/zip",
+                showToast = showToast
+            )
         } catch (_: Exception) {
             false
         }
+    }
+
+    fun exportFaceAnglesToFolder(
+        context: Context,
+        profile: FaceProfile,
+        angles: List<FaceAngleRecord>,
+        folderName: String = "${sanitizeFileName(profile.name)}_masks"
+    ): Int {
+        if (angles.isEmpty()) return 0
+        val safeFolder = sanitizeFileName(folderName)
+        val used = HashSet<String>()
+        var savedCount = 0
+        angles.forEachIndexed { idx, rec ->
+            val file = File(rec.cutoutFilePath)
+            if (!file.exists()) return@forEachIndexed
+            val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@forEachIndexed
+            val angleSlug = sanitizeFileName(rec.angleCategory.replace(" ", "_"))
+            var entryName = "${angleSlug}_${idx + 1}.png"
+            if (!used.add(entryName)) {
+                entryName = "${angleSlug}_${rec.id}.png"
+                used.add(entryName)
+            }
+            if (writeBytesToDownloads(context, bytes, entryName, "image/png", safeFolder)) {
+                savedCount++
+            }
+        }
+        return savedCount
     }
 
     fun shareMediaItems(context: Context, items: List<MediaItem>) {

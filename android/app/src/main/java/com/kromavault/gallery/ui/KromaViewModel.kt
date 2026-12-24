@@ -8,9 +8,12 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.kromavault.gallery.data.AutoFaceBubble
+import com.kromavault.gallery.data.CustomFaceEmbedder
+import com.kromavault.gallery.data.CutoutEngineMode
 import com.kromavault.gallery.data.DetectedFaceData
 import com.kromavault.gallery.data.DeviceMediaScanner
 import com.kromavault.gallery.data.FaceAngleRecord
@@ -29,8 +32,11 @@ import com.kromavault.gallery.data.MediaItem
 import com.kromavault.gallery.data.MediaKind
 import com.kromavault.gallery.data.MediaPermissionStatus
 import com.kromavault.gallery.data.MediaTypeTab
+import com.kromavault.gallery.data.ModelDeviceGuard
 import com.kromavault.gallery.data.OrientationFilter
 import com.kromavault.gallery.data.PersistedStoreState
+import com.kromavault.gallery.data.RecognitionEngineMode
+import com.kromavault.gallery.data.SelfieCutoutSegmenter
 import com.kromavault.gallery.data.SortOrder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -416,7 +422,34 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     PersistedStoreState()
                 }
             }
-            _store.value = loaded
+            val guardCtx = getApplication<Application>()
+            val interrupted = ModelDeviceGuard.consumeInterruptedSlots(guardCtx)
+            var safeLoaded = loaded
+            val recoveryNotes = mutableListOf<String>()
+            if (ModelDeviceGuard.Slot.CUTOUT in interrupted && safeLoaded.cutoutEngineMode != CutoutEngineMode.CONTOUR) {
+                safeLoaded = safeLoaded.copy(cutoutEngineMode = CutoutEngineMode.CONTOUR)
+                recoveryNotes += "Face Cutout switched to Contour"
+            }
+            if (ModelDeviceGuard.Slot.RECOGNITION in interrupted &&
+                safeLoaded.recognitionEngineMode != RecognitionEngineMode.FACENET_BUILTIN
+            ) {
+                safeLoaded = safeLoaded.copy(
+                    recognitionEngineMode = RecognitionEngineMode.FACENET_BUILTIN,
+                    facesMap = emptyMap(),
+                    mergedClusterTargets = emptyMap()
+                )
+                recoveryNotes += "Face Search switched to FaceNet-512"
+            }
+            CustomFaceEmbedder.configure(
+                mode = safeLoaded.recognitionEngineMode,
+                modelPath = safeLoaded.customRecModelPath,
+                embeddingDim = safeLoaded.customRecModelDim
+            )
+            _store.value = safeLoaded
+            if (recoveryNotes.isNotEmpty()) {
+                scheduleStoreSave()
+                showToast("Heavy model stopped safely — ${recoveryNotes.joinToString(", ")}")
+            }
             storeLoaded = true
             if (loaded.faceIndexVersion < 2) {
                 val ctx = getApplication<Application>()
@@ -1442,6 +1475,8 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
         if (candidates.isEmpty()) return 0
         val ctx = getApplication<Application>()
         val createdRecords = mutableListOf<FaceAngleRecord>()
+        val activeCutoutMode = _store.value.cutoutEngineMode
+        val activeCutoutModelPath = _store.value.customCutoutModelPath
         withContext(Dispatchers.IO) {
             for (cand in candidates) {
                 val full = ImageFilterEngine.loadDecodedBitmap(ctx, cand.item.uriString, 1400) ?: continue
@@ -1453,7 +1488,10 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     face = cand.face,
                     includeHeadAndHair = includeHeadAndHair,
                     featherPercent = hardnessPercent,
-                    strokes = emptyList()
+                    strokes = emptyList(),
+                    cutoutEngineMode = activeCutoutMode,
+                    customCutoutModelPath = activeCutoutModelPath,
+                    context = ctx
                 )
                 cropped.recycle()
                 val recId = "angle_${UUID.randomUUID()}"
@@ -1599,6 +1637,308 @@ class KromaViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+        }
+    }
+
+    fun setCutoutEngineMode(mode: CutoutEngineMode) {
+        if (mode == CutoutEngineMode.SELFIE_MULTICLASS) {
+            val path = _store.value.customCutoutModelPath
+            if (path.isNullOrBlank() || !File(path).exists()) {
+                showToast("Upload selfie_multiclass .tflite model first")
+                return
+            }
+        }
+        updateStore { it.copy(cutoutEngineMode = mode) }
+        showToast(
+            if (mode == CutoutEngineMode.SELFIE_MULTICLASS) {
+                "Face cutout switched to AI Hair+Face"
+            } else {
+                "Face cutout switched to Contour"
+            }
+        )
+    }
+
+    fun importCutoutModel(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val displayName = resolveDocumentDisplayName(ctx, uri) ?: "selfie_cutout_model.tflite"
+                val modelsDir = File(ctx.filesDir, "models")
+                if (!modelsDir.exists()) modelsDir.mkdirs()
+                val tmpFile = File(modelsDir, "selfie_cutout_model.tflite.tmp")
+                val finalFile = File(modelsDir, "selfie_cutout_model.tflite")
+
+                val safeMaxBytes = ModelDeviceGuard.maxSafeModelBytes(ctx, ModelDeviceGuard.Slot.CUTOUT)
+                if (!ModelDeviceGuard.hasEnoughFreeStorage(modelsDir, 0L)) {
+                    withContext(Dispatchers.Main) {
+                        showToast("Low phone storage — free at least 200 MB before uploading a model")
+                    }
+                    return@launch
+                }
+
+                var copiedBytes = 0L
+                val inputStream = ctx.contentResolver.openInputStream(uri)
+                if (inputStream == null) {
+                    withContext(Dispatchers.Main) { showToast("Could not open selected file") }
+                    return@launch
+                }
+                inputStream.use { input ->
+                    tmpFile.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            copiedBytes += read
+                            if (copiedBytes > safeMaxBytes) {
+                                tmpFile.delete()
+                                withContext(Dispatchers.Main) {
+                                    showToast(ModelDeviceGuard.safeSizeMessage(ctx, ModelDeviceGuard.Slot.CUTOUT))
+                                }
+                                return@launch
+                            }
+                            if (copiedBytes % (2L * 1024L * 1024L) < read &&
+                                !ModelDeviceGuard.hasEnoughFreeStorage(modelsDir, 0L)
+                            ) {
+                                tmpFile.delete()
+                                withContext(Dispatchers.Main) {
+                                    showToast("Low phone storage — stopped safely to protect your phone")
+                                }
+                                return@launch
+                            }
+                            output.write(buf, 0, read)
+                        }
+                    }
+                }
+
+                val (ok, info) = SelfieCutoutSegmenter.validateModelFile(tmpFile, context = ctx)
+                if (!ok) {
+                    tmpFile.delete()
+                    withContext(Dispatchers.Main) { showToast(info) }
+                    return@launch
+                }
+
+                SelfieCutoutSegmenter.clearCache()
+                if (finalFile.exists()) finalFile.delete()
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.copyTo(finalFile, overwrite = true)
+                    tmpFile.delete()
+                }
+
+                updateStore {
+                    it.copy(
+                        cutoutEngineMode = CutoutEngineMode.SELFIE_MULTICLASS,
+                        customCutoutModelPath = finalFile.absolutePath,
+                        customCutoutModelName = displayName
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    showToast("AI cutout model loaded ($info)")
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    showToast("Model import failed: ${t.message ?: "unknown error"}")
+                }
+            }
+        }
+    }
+
+    fun removeCutoutModel() {
+        val path = _store.value.customCutoutModelPath
+        SelfieCutoutSegmenter.clearCache()
+        if (!path.isNullOrBlank()) {
+            runCatching { File(path).delete() }
+        }
+        updateStore {
+            it.copy(
+                cutoutEngineMode = CutoutEngineMode.CONTOUR,
+                customCutoutModelPath = null,
+                customCutoutModelName = null
+            )
+        }
+        showToast("Uploaded AI model removed (using Contour)")
+    }
+
+    fun setRecognitionEngineMode(mode: RecognitionEngineMode) {
+        val cur = _store.value
+        if (mode == RecognitionEngineMode.CUSTOM_ARCFACE) {
+            val path = cur.customRecModelPath
+            if (path.isNullOrBlank() || !File(path).exists()) {
+                showToast("Upload an ArcFace or MobileFaceNet model first")
+                return
+            }
+        }
+        if (cur.recognitionEngineMode == mode) return
+
+        val dim = if (mode == RecognitionEngineMode.CUSTOM_ARCFACE) cur.customRecModelDim else 512
+        CustomFaceEmbedder.configure(
+            mode = mode,
+            modelPath = cur.customRecModelPath,
+            embeddingDim = dim
+        )
+        _scannedNoFaceIds.value = emptySet()
+        updateStore {
+            it.copy(
+                recognitionEngineMode = mode,
+                facesMap = emptyMap(),
+                mergedClusterTargets = emptyMap()
+            )
+        }
+        showToast(
+            if (mode == RecognitionEngineMode.CUSTOM_ARCFACE) {
+                "Switched to ${cur.customRecModelName ?: "Custom AI"} (${dim}-D) — rescanning faces"
+            } else {
+                "Switched to FaceNet-512 — rescanning faces"
+            }
+        )
+        scanGalleryFaces(maxPhotos = 400, silent = false, scanAll = true)
+    }
+
+    fun importRecognitionModel(uri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val displayName = resolveDocumentDisplayName(ctx, uri) ?: "custom_face_rec.tflite"
+                val ext = if (displayName.endsWith(".onnx", ignoreCase = true)) "onnx" else "tflite"
+                val modelsDir = File(ctx.filesDir, "models")
+                if (!modelsDir.exists()) modelsDir.mkdirs()
+                val tmpFile = File(modelsDir, "custom_face_rec.$ext.tmp")
+                val finalFile = File(modelsDir, "custom_face_rec.$ext")
+
+                val safeMaxBytes = ModelDeviceGuard.maxSafeModelBytes(ctx, ModelDeviceGuard.Slot.RECOGNITION)
+                if (!ModelDeviceGuard.hasEnoughFreeStorage(modelsDir, 0L)) {
+                    withContext(Dispatchers.Main) {
+                        showToast("Low phone storage — free at least 200 MB before uploading a model")
+                    }
+                    return@launch
+                }
+
+                var copiedBytes = 0L
+                val inputStream = ctx.contentResolver.openInputStream(uri)
+                if (inputStream == null) {
+                    withContext(Dispatchers.Main) { showToast("Could not open selected file") }
+                    return@launch
+                }
+                inputStream.use { input ->
+                    tmpFile.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            copiedBytes += read
+                            if (copiedBytes > safeMaxBytes) {
+                                tmpFile.delete()
+                                withContext(Dispatchers.Main) {
+                                    showToast(ModelDeviceGuard.safeSizeMessage(ctx, ModelDeviceGuard.Slot.RECOGNITION))
+                                }
+                                return@launch
+                            }
+                            if (copiedBytes % (2L * 1024L * 1024L) < read &&
+                                !ModelDeviceGuard.hasEnoughFreeStorage(modelsDir, 0L)
+                            ) {
+                                tmpFile.delete()
+                                withContext(Dispatchers.Main) {
+                                    showToast("Low phone storage — stopped safely to protect your phone")
+                                }
+                                return@launch
+                            }
+                            output.write(buf, 0, read)
+                        }
+                    }
+                }
+
+                val (ok, outDim, info) = CustomFaceEmbedder.validateModelFile(tmpFile, displayName, context = ctx)
+                if (!ok) {
+                    tmpFile.delete()
+                    withContext(Dispatchers.Main) { showToast(info) }
+                    return@launch
+                }
+
+                CustomFaceEmbedder.clearCache()
+                // Clean up older custom file with a different extension if present
+                listOf("tflite", "onnx").forEach { oldExt ->
+                    val oldFile = File(modelsDir, "custom_face_rec.$oldExt")
+                    if (oldFile.exists() && oldFile.absolutePath != finalFile.absolutePath) {
+                        runCatching { oldFile.delete() }
+                    }
+                }
+                if (finalFile.exists()) finalFile.delete()
+                if (!tmpFile.renameTo(finalFile)) {
+                    tmpFile.copyTo(finalFile, overwrite = true)
+                    tmpFile.delete()
+                }
+
+                CustomFaceEmbedder.configure(
+                    mode = RecognitionEngineMode.CUSTOM_ARCFACE,
+                    modelPath = finalFile.absolutePath,
+                    embeddingDim = outDim
+                )
+                _scannedNoFaceIds.value = emptySet()
+                updateStore {
+                    it.copy(
+                        recognitionEngineMode = RecognitionEngineMode.CUSTOM_ARCFACE,
+                        customRecModelPath = finalFile.absolutePath,
+                        customRecModelName = displayName,
+                        customRecModelDim = outDim,
+                        facesMap = emptyMap(),
+                        mergedClusterTargets = emptyMap()
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    showToast("Loaded $info — rescanning faces")
+                    scanGalleryFaces(maxPhotos = 400, silent = false, scanAll = true)
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    showToast("Model import failed: ${t.message ?: "unknown error"}")
+                }
+            }
+        }
+    }
+
+    fun removeRecognitionModel() {
+        val path = _store.value.customRecModelPath
+        CustomFaceEmbedder.clearCache()
+        if (!path.isNullOrBlank()) {
+            runCatching { File(path).delete() }
+        }
+        CustomFaceEmbedder.configure(
+            mode = RecognitionEngineMode.FACENET_BUILTIN,
+            modelPath = null,
+            embeddingDim = 512
+        )
+        _scannedNoFaceIds.value = emptySet()
+        updateStore {
+            it.copy(
+                recognitionEngineMode = RecognitionEngineMode.FACENET_BUILTIN,
+                customRecModelPath = null,
+                customRecModelName = null,
+                customRecModelDim = 512,
+                facesMap = emptyMap(),
+                mergedClusterTargets = emptyMap()
+            )
+        }
+        showToast("Removed custom model — switched back to FaceNet-512")
+        scanGalleryFaces(maxPhotos = 400, silent = false, scanAll = true)
+    }
+
+    private fun resolveDocumentDisplayName(ctx: Application, uri: Uri): String? {
+        return try {
+            ctx.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) cursor.getString(idx)?.takeIf { it.isNotBlank() } else null
+                } else {
+                    null
+                }
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 }

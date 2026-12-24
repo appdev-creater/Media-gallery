@@ -91,6 +91,7 @@ dependencies {
 
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("org.tensorflow:tensorflow-lite:2.16.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }
 
 tasks.register("ensureFaceNetModel") {

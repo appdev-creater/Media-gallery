@@ -24,7 +24,14 @@ data class PersistedStoreState(
     val confirmedFaceMediaMap: Map<String, Set<String>> = emptyMap(),
     val rejectedFaceMediaMap: Map<String, Set<String>> = emptyMap(),
     val rejectedMergePairs: Set<String> = emptySet(),
-    val faceIndexVersion: Int = 2
+    val faceIndexVersion: Int = 2,
+    val cutoutEngineMode: CutoutEngineMode = CutoutEngineMode.CONTOUR,
+    val customCutoutModelPath: String? = null,
+    val customCutoutModelName: String? = null,
+    val recognitionEngineMode: RecognitionEngineMode = RecognitionEngineMode.FACENET_BUILTIN,
+    val customRecModelPath: String? = null,
+    val customRecModelName: String? = null,
+    val customRecModelDim: Int = 512
 )
 
 class KromaRepository(private val context: Context) {
@@ -201,7 +208,20 @@ class KromaRepository(private val context: Context) {
                 confirmedFaceMediaMap = confirmedFaceMediaMap,
                 rejectedFaceMediaMap = rejectedFaceMediaMap,
                 rejectedMergePairs = rejectedMergePairs,
-                faceIndexVersion = storedIndexVersion
+                faceIndexVersion = storedIndexVersion,
+                cutoutEngineMode = runCatching {
+                    CutoutEngineMode.valueOf(root.optString("cutoutEngineMode", CutoutEngineMode.CONTOUR.name))
+                }.getOrDefault(CutoutEngineMode.CONTOUR),
+                customCutoutModelPath = root.optString("customCutoutModelPath").takeIf { it.isNotBlank() },
+                customCutoutModelName = root.optString("customCutoutModelName").takeIf { it.isNotBlank() },
+                recognitionEngineMode = runCatching {
+                    RecognitionEngineMode.valueOf(
+                        root.optString("recognitionEngineMode", RecognitionEngineMode.FACENET_BUILTIN.name)
+                    )
+                }.getOrDefault(RecognitionEngineMode.FACENET_BUILTIN),
+                customRecModelPath = root.optString("customRecModelPath").takeIf { it.isNotBlank() },
+                customRecModelName = root.optString("customRecModelName").takeIf { it.isNotBlank() },
+                customRecModelDim = root.optInt("customRecModelDim", 512).coerceIn(64, 1024)
             )
         } catch (_: Throwable) {
             PersistedStoreState()
@@ -321,6 +341,21 @@ class KromaRepository(private val context: Context) {
             put("rejectedFaceMediaMap", rejectedObj)
             put("rejectedMergePairs", JSONArray(state.rejectedMergePairs.toList()))
             put("faceIndexVersion", 2)
+            put("cutoutEngineMode", state.cutoutEngineMode.name)
+            if (!state.customCutoutModelPath.isNullOrBlank()) {
+                put("customCutoutModelPath", state.customCutoutModelPath)
+            }
+            if (!state.customCutoutModelName.isNullOrBlank()) {
+                put("customCutoutModelName", state.customCutoutModelName)
+            }
+            put("recognitionEngineMode", state.recognitionEngineMode.name)
+            if (!state.customRecModelPath.isNullOrBlank()) {
+                put("customRecModelPath", state.customRecModelPath)
+            }
+            if (!state.customRecModelName.isNullOrBlank()) {
+                put("customRecModelName", state.customRecModelName)
+            }
+            put("customRecModelDim", state.customRecModelDim)
             }
             storeFile.parentFile?.mkdirs()
             val tmpFile = File(storeFile.parentFile, "kroma_store.json.tmp")

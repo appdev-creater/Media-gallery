@@ -6,7 +6,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,13 +28,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -52,7 +47,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -62,15 +56,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.kromavault.gallery.data.BrushStroke
+import com.kromavault.gallery.data.CutoutEngineMode
 import com.kromavault.gallery.data.DetectedFaceData
 import com.kromavault.gallery.data.FaceAngleRecord
 import com.kromavault.gallery.data.FaceDetectorNative
@@ -103,6 +94,8 @@ fun FaceCutoutScreen(
     existingAngles: List<FaceAngleRecord> = emptyList(),
     initialProfileId: String?,
     initialAngleCategory: String?,
+    cutoutEngineMode: CutoutEngineMode = CutoutEngineMode.CONTOUR,
+    customCutoutModelPath: String? = null,
     onClose: () -> Unit,
     onCreateProfileQuick: (String) -> Unit,
     onSaveCutoutToProfile: (
@@ -127,15 +120,18 @@ fun FaceCutoutScreen(
     var angleCategory by remember { mutableStateOf(initialAngleCategory ?: selectedFace.angleCategory) }
     var targetProfileId by remember { mutableStateOf(initialProfileId ?: profiles.firstOrNull()?.id) }
 
-    var isEraseMode by remember { mutableStateOf(false) }
-    var brushSizeFrac by remember { mutableFloatStateOf(0.08f) }
-    val strokes = remember { mutableStateListOf<BrushStroke>() }
-    var strokeVersion by remember { mutableStateOf(0) }
-
     var croppedBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var cropRect by remember { mutableStateOf<NormalizedRect?>(null) }
     var previewCutout by remember { mutableStateOf<Bitmap?>(null) }
     var loadingCrop by remember { mutableStateOf(true) }
+
+    val activeEngineLabel = if (
+        cutoutEngineMode == CutoutEngineMode.SELFIE_MULTICLASS && !customCutoutModelPath.isNullOrBlank()
+    ) {
+        "AI Hair+Face"
+    } else {
+        "Contour"
+    }
 
     LaunchedEffect(profiles.size) {
         if (targetProfileId == null && profiles.isNotEmpty()) {
@@ -171,12 +167,17 @@ fun FaceCutoutScreen(
         croppedBitmap?.recycle()
         croppedBitmap = pair?.first
         cropRect = pair?.second
-        strokes.clear()
-        strokeVersion++
         loadingCrop = false
     }
 
-    LaunchedEffect(croppedBitmap, cropRect, hardnessPercent, strokeVersion, includeHeadAndHair) {
+    LaunchedEffect(
+        croppedBitmap,
+        cropRect,
+        hardnessPercent,
+        includeHeadAndHair,
+        cutoutEngineMode,
+        customCutoutModelPath
+    ) {
         val src = croppedBitmap ?: return@LaunchedEffect
         val rect = cropRect ?: return@LaunchedEffect
         val rendered = withContext(Dispatchers.Default) {
@@ -186,7 +187,10 @@ fun FaceCutoutScreen(
                 face = selectedFace,
                 includeHeadAndHair = includeHeadAndHair,
                 featherPercent = hardnessPercent.toInt(),
-                strokes = strokes.toList()
+                strokes = emptyList(),
+                cutoutEngineMode = cutoutEngineMode,
+                customCutoutModelPath = customCutoutModelPath,
+                context = context
             )
         }
         previewCutout = rendered
@@ -218,31 +222,29 @@ fun FaceCutoutScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
                 }
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Face Mask Studio", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("Face Cutout", fontSize = 17.sp, fontWeight = FontWeight.Bold)
                     Text(
                         "Yaw ${selectedFace.yawDeg}° · Pitch ${selectedFace.pitchDeg}° · Roll ${selectedFace.rollDeg}°",
                         fontSize = 11.sp,
                         color = Color(0xFF9CA3AF)
                     )
                 }
-                IconButton(
-                    onClick = {
-                        if (strokes.isNotEmpty()) {
-                            strokes.removeAt(strokes.lastIndex)
-                            strokeVersion++
-                        }
-                    },
-                    enabled = strokes.isNotEmpty()
+                Surface(
+                    shape = CircleShape,
+                    color = if (activeEngineLabel == "AI Hair+Face") Color(0x332563EB) else Color(0xFF1D2230),
+                    modifier = Modifier.padding(end = 6.dp)
                 ) {
-                    Icon(
-                        Icons.Rounded.Refresh,
-                        contentDescription = "Undo brush",
-                        tint = if (strokes.isNotEmpty()) Color.White else Color(0xFF4B5563)
+                    Text(
+                        text = activeEngineLabel,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (activeEngineLabel == "AI Hair+Face") SapphireLight else Color(0xFFD1D5DB),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
             }
 
-            // Checkerboard Transparent Preview + Live Brush Canvas
+            // Checkerboard Transparent Preview (Automatic Cutout — No Manual Brushing)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -254,43 +256,10 @@ fun FaceCutoutScreen(
                     CircularProgressIndicator(color = SapphireBlue)
                 } else {
                     val bmp = previewCutout!!
-                    var boxSize by remember { mutableStateOf(IntSize(1, 1)) }
-                    var activePoints by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
-
                     Box(
                         modifier = Modifier
                             .aspectRatio(bmp.width.toFloat().coerceAtLeast(1f) / bmp.height.toFloat().coerceAtLeast(1f))
                             .clip(RoundedCornerShape(20.dp))
-                            .onSizeChanged { boxSize = it }
-                            .pointerInput(isEraseMode, brushSizeFrac, boxSize) {
-                                detectDragGestures(
-                                    onDragStart = { offset ->
-                                        val nx = (offset.x / boxSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        val ny = (offset.y / boxSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        activePoints = listOf(nx to ny)
-                                    },
-                                    onDrag = { change, _ ->
-                                        change.consume()
-                                        val nx = (change.position.x / boxSize.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        val ny = (change.position.y / boxSize.height.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        activePoints = activePoints + (nx to ny)
-                                    },
-                                    onDragEnd = {
-                                        if (activePoints.isNotEmpty()) {
-                                            strokes.add(
-                                                BrushStroke(
-                                                    points = activePoints,
-                                                    isErase = isEraseMode,
-                                                    radiusFraction = brushSizeFrac
-                                                )
-                                            )
-                                            strokeVersion++
-                                        }
-                                        activePoints = emptyList()
-                                    },
-                                    onDragCancel = { activePoints = emptyList() }
-                                )
-                            }
                     ) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val cell = 24f
@@ -310,24 +279,10 @@ fun FaceCutoutScreen(
 
                         Image(
                             bitmap = bmp.asImageBitmap(),
-                            contentDescription = "Face mask preview",
+                            contentDescription = "Automatic face cutout preview",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize()
                         )
-
-                        if (activePoints.isNotEmpty()) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val color = if (isEraseMode) Color(0x88F43F5E) else Color(0x8860A5FA)
-                                val radius = brushSizeFrac * minOf(size.width, size.height) * 0.5f
-                                activePoints.forEach { (fx, fy) ->
-                                    drawCircle(
-                                        color = color,
-                                        radius = radius,
-                                        center = Offset(fx * size.width, fy * size.height)
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -357,49 +312,6 @@ fun FaceCutoutScreen(
                         onClick = { includeHeadAndHair = false },
                         modifier = Modifier.weight(1f)
                     )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (!isEraseMode) SapphireBlue else Color(0xFF1D2230),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { isEraseMode = false }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.Brush, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Keep Brush", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isEraseMode) Color(0xFFE11D48) else Color(0xFF1D2230),
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { isEraseMode = true }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.Clear, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Eraser", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
                 }
 
                 Column {

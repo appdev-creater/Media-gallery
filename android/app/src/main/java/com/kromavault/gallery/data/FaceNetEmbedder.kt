@@ -131,7 +131,7 @@ object FaceNetEmbedder {
         }
     }
 
-    private fun cropAlignedFaceBitmap(source: Bitmap, face: Face): Bitmap? {
+    internal fun cropAlignedFaceBitmap(source: Bitmap, face: Face, targetSize: Int = INPUT_SIZE): Bitmap? {
         val box = face.boundingBox
         val boxW = box.width().toFloat()
         val boxH = box.height().toFloat()
@@ -166,11 +166,11 @@ object FaceNetEmbedder {
             if (rotateDeg != 0f) {
                 postRotate(rotateDeg)
             }
-            postScale(INPUT_SIZE / cropW, INPUT_SIZE / cropH)
-            postTranslate(INPUT_SIZE * 0.5f, INPUT_SIZE * 0.5f)
+            postScale(targetSize / cropW, targetSize / cropH)
+            postTranslate(targetSize * 0.5f, targetSize * 0.5f)
         }
 
-        val out = Bitmap.createBitmap(INPUT_SIZE, INPUT_SIZE, Bitmap.Config.ARGB_8888)
+        val out = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
         canvas.drawBitmap(source, matrix, paint)

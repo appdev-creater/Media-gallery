@@ -90,6 +90,35 @@ enum class ReelTransitionStyle(val label: String) {
     BEAT_CUT("Beat Cut")
 }
 
+enum class CutoutEngineMode(val label: String) {
+    CONTOUR("Contour"),
+    SELFIE_MULTICLASS("AI Hair+Face")
+}
+
+@Immutable
+data class CutoutModelSettings(
+    val mode: CutoutEngineMode = CutoutEngineMode.CONTOUR,
+    val customModelPath: String? = null,
+    val customModelName: String? = null
+) {
+    val hasCustomModel: Boolean get() = !customModelPath.isNullOrBlank()
+}
+
+enum class RecognitionEngineMode(val label: String) {
+    FACENET_BUILTIN("FaceNet-512"),
+    CUSTOM_ARCFACE("Custom AI")
+}
+
+@Immutable
+data class RecognitionModelSettings(
+    val mode: RecognitionEngineMode = RecognitionEngineMode.FACENET_BUILTIN,
+    val customModelPath: String? = null,
+    val customModelName: String? = null,
+    val customModelDim: Int = 512
+) {
+    val hasCustomModel: Boolean get() = !customModelPath.isNullOrBlank()
+}
+
 @Immutable
 data class MediaEdits(
     val presetId: FilterPresetId = FilterPresetId.ORIGINAL,
